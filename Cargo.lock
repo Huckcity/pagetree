@@ -186,6 +186,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pagetree-alttext"
+version = "0.1.0"
+dependencies = [
+ "pagetree-core",
+]
+
+[[package]]
 name = "pagetree-bench"
 version = "0.1.0"
 dependencies = [

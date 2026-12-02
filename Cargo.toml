@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/pdfobj", "crates/pdftext", "crates/layout", "crates/structgen", "crates/forms", "crates/verify", "crates/pipeline", "crates/cli", "crates/bench-tools"]
+members = ["crates/core", "crates/pdfobj", "crates/pdftext", "crates/layout", "crates/structgen", "crates/forms", "crates/alttext", "crates/verify", "crates/pipeline", "crates/cli", "crates/bench-tools"]
 
 [workspace.package]
 version = "0.1.0"
