@@ -1,8 +1,10 @@
-use pagetree_core::ir::{Role, StructChild, StructNode, StructureTree};
+use pagetree_core::ir::{Rect, Role, StructChild, StructNode, StructureTree};
 use pagetree_pdfobj::document::Document;
 use pagetree_pdfobj::edit::{
-    self, McidSpec, build_structure_tree, inject_marked_content, repair_annotations_and_forms,
-    repair_document_ua1, repair_optional_content, strip_structure,
+    self, McidSpec, build_structure_tree, build_structure_tree_for_profile, inject_marked_content,
+    inject_marked_content_with_images, repair_annotations_and_forms, repair_document_ua1,
+    repair_optional_content, set_display_doc_title, set_lang, set_marked, set_pdfua_metadata,
+    set_pdfua2_namespaces, strip_structure,
 };
 use pagetree_pdfobj::filters;
 use pagetree_pdfobj::fonts;
@@ -448,6 +450,263 @@ fn repair_document_ua1_runs_all_repairs_and_roundtrips() {
     let bytes = writer::write(&doc, &doc.version.clone());
     let reloaded = Document::load(&bytes).expect("repaired PDF must reload cleanly");
     assert_eq!(reloaded.pages().len(), 1);
+}
+
+#[test]
+fn preserves_valid_cid_cff_font_program_and_drops_cidset() {
+    // Build a valid minimal CID-keyed CFF (CIDFontType0C) with CID 1 (width 500) and CID 2 (width 1000).
+    let mut doc = base_doc(b"BT /F2 12 Tf 72 700 Td <00010002> Tj ET");
+    let cff_bytes = {
+        // Construct a valid CFF 1.0 CID-keyed stream via Cff::parse/rebuild helper.
+        // Header: 1 0 4 2
+        let mut out = vec![1u8, 0, 4, 2];
+        // Name INDEX: 1 item "ABCDEF+CJK"
+        let name = b"ABCDEF+CJK";
+        out.extend_from_slice(&1u16.to_be_bytes());
+        out.push(1);
+        out.push(1);
+        out.push((1 + name.len()) as u8);
+        out.extend_from_slice(name);
+        // Placeholder; simpler: assemble cleanly using known offsets.
+        let mut s = Vec::new();
+        let write_idx = |items: &[&[u8]]| -> Vec<u8> {
+            let mut b = Vec::new();
+            b.extend_from_slice(&(items.len() as u16).to_be_bytes());
+            if items.is_empty() {
+                return b;
+            }
+            b.push(2);
+            let mut off = 1u16;
+            b.extend_from_slice(&off.to_be_bytes());
+            for it in items {
+                off += it.len() as u16;
+                b.extend_from_slice(&off.to_be_bytes());
+            }
+            for it in items {
+                b.extend_from_slice(it);
+            }
+            b
+        };
+        let enc_i32 = |v: i32| -> [u8; 5] {
+            let b = v.to_be_bytes();
+            [29, b[0], b[1], b[2], b[3]]
+        };
+        let names_idx = write_idx(&[b"ABCDEF+CJK"]);
+        let strings_idx = write_idx(&[b"Adobe", b"Identity"]);
+        let gsubrs_idx = write_idx(&[]);
+        // Charset fmt 0: GID 1 -> CID 1, GID 2 -> CID 2
+        let charset = [0u8, 0, 1, 0, 2];
+        // CharStrings: GID 0 (endchar), GID 1 (-500 + 1000? no: nominal=500 -> 0 -> 500), GID 2 (default 1000)
+        // GID 1: push 0 (byte 139), endchar (14) -> width = nominal (500) + 0 = 500
+        // GID 2: endchar (14) -> width = default (1000)
+        let cs_idx = write_idx(&[&[14], &[139, 14], &[14]]);
+        // FDSelect fmt 0: 3 glyphs all -> FD 0
+        let fdselect = [0u8, 0, 0, 0];
+        // Private DICT: defaultWidthX=1000 (250 124 20), nominalWidthX=500 (248 136 21)
+        let priv_dict = [250u8, 124, 20, 248, 136, 21];
+        // FDArray dict: Private(size, off) op 18
+        let mk_top = |cso: i32, cs: i32, fda: i32, fds: i32| -> Vec<u8> {
+            let mut d = Vec::new();
+            // ROS: 391 392 0 12 30
+            d.extend_from_slice(&enc_i32(391));
+            d.extend_from_slice(&enc_i32(392));
+            d.push(139);
+            d.extend_from_slice(&[12, 30]);
+            d.extend_from_slice(&enc_i32(cso));
+            d.push(15);
+            d.extend_from_slice(&enc_i32(cs));
+            d.push(17);
+            d.extend_from_slice(&enc_i32(fda));
+            d.extend_from_slice(&[12, 36]);
+            d.extend_from_slice(&enc_i32(fds));
+            d.extend_from_slice(&[12, 37]);
+            d
+        };
+        let top_len = write_idx(&[&mk_top(0, 0, 0, 0)]).len();
+        let hdr = [1u8, 0, 4, 2];
+        let cso_off = hdr.len() + names_idx.len() + top_len + strings_idx.len() + gsubrs_idx.len();
+        let cs_off = cso_off + charset.len();
+        let fds_off = cs_off + cs_idx.len();
+        let fda_off = fds_off + fdselect.len();
+        let dummy_fd = [enc_i32(0), enc_i32(0)].concat();
+        let mut dummy_fd_full = dummy_fd;
+        dummy_fd_full.push(18);
+        let fda_len = write_idx(&[&dummy_fd_full]).len();
+        let priv_off = fda_off + fda_len;
+        let mut real_fd = [enc_i32(priv_dict.len() as i32), enc_i32(priv_off as i32)].concat();
+        real_fd.push(18);
+        let fda_idx = write_idx(&[&real_fd]);
+        let top_idx = write_idx(&[&mk_top(
+            cso_off as i32,
+            cs_off as i32,
+            fda_off as i32,
+            fds_off as i32,
+        )]);
+        s.extend_from_slice(&hdr);
+        s.extend_from_slice(&names_idx);
+        s.extend_from_slice(&top_idx);
+        s.extend_from_slice(&strings_idx);
+        s.extend_from_slice(&gsubrs_idx);
+        s.extend_from_slice(&charset);
+        s.extend_from_slice(&cs_idx);
+        s.extend_from_slice(&fdselect);
+        s.extend_from_slice(&fda_idx);
+        s.extend_from_slice(&priv_dict);
+        let _ = out;
+        s
+    };
+
+    let mut ff3 = Stream::default();
+    filters::set_stream_data(&mut ff3, &cff_bytes, &[]);
+    ff3.dict.set("Subtype", Object::name("CIDFontType0C"));
+    let ff3_num = doc.add(Object::Stream(ff3));
+
+    let mut cidset = Stream::default();
+    filters::set_stream_data(&mut cidset, &[0x40], &[]);
+    let cidset_num = doc.add(Object::Stream(cidset));
+
+    let mut fd = Dict::new();
+    fd.set("Type", Object::name("FontDescriptor"));
+    fd.set("FontName", Object::name("ABCDEF+CJK"));
+    fd.set("CIDSet", Object::Ref(cidset_num));
+    fd.set("FontFile3", Object::Ref(ff3_num));
+    let fd_num = doc.add(Object::Dict(fd));
+
+    let mut desc = Dict::new();
+    desc.set("Type", Object::name("Font"));
+    desc.set("Subtype", Object::name("CIDFontType0"));
+    desc.set("BaseFont", Object::name("ABCDEF+CJK"));
+    desc.set("DW", Object::Int(1000));
+    desc.set(
+        "W",
+        Object::Array(vec![Object::Int(1), Object::Array(vec![Object::Int(500)])]),
+    );
+    desc.set("FontDescriptor", Object::Ref(fd_num));
+    let desc_num = doc.add(Object::Dict(desc));
+
+    let mut t0 = Dict::new();
+    t0.set("Type", Object::name("Font"));
+    t0.set("Subtype", Object::name("Type0"));
+    t0.set("BaseFont", Object::name("ABCDEF+CJK"));
+    t0.set("Encoding", Object::name("Identity-H"));
+    t0.set(
+        "DescendantFonts",
+        Object::Array(vec![Object::Ref(desc_num)]),
+    );
+    let t0_num = doc.add(Object::Dict(t0));
+
+    if let Some(page) = doc.get_mut(3).and_then(|o| o.as_dict_mut())
+        && let Some(res) = page.get_mut("Resources").and_then(|o| o.as_dict_mut())
+        && let Some(fonts_dict) = res.get_mut("Font").and_then(|o| o.as_dict_mut())
+    {
+        fonts_dict.set("F2", Object::Ref(t0_num));
+    }
+
+    fonts::repair_fonts(&mut doc);
+
+    let fd_after = doc.get(fd_num).and_then(|o| o.as_dict()).unwrap();
+    assert!(!fd_after.has("CIDSet"), "stale CIDSet must be removed");
+    assert_eq!(
+        fd_after.get("FontFile3").and_then(|o| o.as_ref()),
+        Some(ff3_num),
+        "valid CIDFontType0C stream must be preserved untouched"
+    );
+    let t0_after = doc.get(t0_num).and_then(|o| o.as_dict()).unwrap();
+    assert!(
+        t0_after.has("ToUnicode"),
+        "ToUnicode must be completed for Type0 CID font"
+    );
+}
+
+#[test]
+fn pdfua2_figure_and_metadata_build_and_roundtrip() {
+    let mut doc = base_doc(
+        b"BT /F1 16 Tf 72 720 Td (Quarterly Report) Tj ET q 200 0 0 120 72 500 cm /Im0 Do Q q 10 0 0 10 72 480 cm /Im1 Do Q",
+    );
+    // Add two 1x1 RGB Image XObjects to page 0.
+    let mut xobjs = Dict::new();
+    for name in ["Im0", "Im1"] {
+        let mut d = Dict::new();
+        d.set("Type", Object::name("XObject"));
+        d.set("Subtype", Object::name("Image"));
+        d.set("Width", Object::Int(1));
+        d.set("Height", Object::Int(1));
+        d.set("ColorSpace", Object::name("DeviceRGB"));
+        d.set("BitsPerComponent", Object::Int(8));
+        d.set("Length", Object::Int(3));
+        let r = doc.add(Object::Stream(Stream {
+            dict: d,
+            data: vec![0x80, 0x40, 0x20],
+        }));
+        xobjs.set(name, Object::Ref(r));
+    }
+    if let Some(page) = doc.get_mut(3).and_then(|o| o.as_dict_mut())
+        && let Some(res) = page.get_mut("Resources").and_then(|o| o.as_dict_mut())
+    {
+        res.set("XObject", Object::Dict(xobjs));
+    }
+
+    inject_marked_content_with_images(
+        &mut doc,
+        0,
+        &[McidSpec::Tagged(0)],
+        &[1],
+        &[McidSpec::Tagged(1), McidSpec::Artifact],
+    )
+    .unwrap();
+
+    let mut root = StructNode::new(0, Role::Document);
+    let mut sect = StructNode::new(1, Role::Sect);
+    let mut h1 = StructNode::new(2, Role::H1);
+    h1.children.push(StructChild::Mcid(0));
+    let mut fig = StructNode::new(3, Role::Figure);
+    fig.alt = Some("Revenue trend chart".to_string());
+    fig.bbox = Some(Rect::new(72.0, 500.0, 272.0, 620.0));
+    fig.children.push(StructChild::Mcid(1));
+    sect.children.push(StructChild::Node(h1));
+    sect.children.push(StructChild::Node(fig));
+    root.children.push(StructChild::Node(sect));
+    let tree = StructureTree { root };
+
+    build_structure_tree_for_profile(&mut doc, &tree, &[2], 2).unwrap();
+    repair_document_ua1(&mut doc);
+    set_marked(&mut doc);
+    set_lang(&mut doc, "en");
+    set_display_doc_title(&mut doc);
+    set_pdfua_metadata(&mut doc, 2, "Quarterly Report");
+
+    let bytes = writer::write(&doc, &doc.version.clone());
+    assert!(bytes.starts_with(b"%PDF-2.0\n"), "header must be %PDF-2.0");
+
+    let reloaded = Document::load(&bytes).expect("PDF/UA-2 output must reload");
+    assert_eq!(reloaded.catalog().name("Version"), Some(b"2.0".as_slice()));
+    let root_ref = reloaded
+        .catalog()
+        .get("StructTreeRoot")
+        .and_then(|o| o.as_ref())
+        .unwrap();
+    let st_root = reloaded.get(root_ref).and_then(|o| o.as_dict()).unwrap();
+    assert!(st_root.has("Namespaces"));
+
+    // Optionally dump to OUT_PDF when invoked for external veraPDF verification.
+    if let Ok(path) = std::env::var("UA2_FIGURE_OUT_PDF") {
+        std::fs::write(path, &bytes).unwrap();
+    }
+}
+
+/// Helper for end-to-end PDF/UA-2 verification on corpus PDFs with veraPDF `-f ua2`.
+/// Run with: `IN_PDF=... OUT_PDF=... cargo test -p pagetree-pdfobj --test ua1_repairs upgrade_ua2_from_env -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn upgrade_ua2_from_env() {
+    let input = std::env::var("IN_PDF").expect("IN_PDF env var");
+    let output = std::env::var("OUT_PDF").expect("OUT_PDF env var");
+    let bytes = std::fs::read(&input).expect("read IN_PDF");
+    let mut doc = Document::load(&bytes).expect("parse IN_PDF");
+    set_pdfua2_namespaces(&mut doc);
+    set_pdfua_metadata(&mut doc, 2, "Untitled document");
+    let out_bytes = writer::write(&doc, &doc.version.clone());
+    std::fs::write(&output, out_bytes).expect("write OUT_PDF");
 }
 
 /// Helper for end-to-end corpus verification with external judges (veraPDF, render.py, integrity.py).

@@ -292,21 +292,72 @@ fn is_text_op(op: &Op) -> bool {
     op.is("Tj") || op.is("TJ") || op.is("'") || op.is("\"")
 }
 
+/// Names of `/Subtype /Image` XObjects in `page_res`.
+fn page_image_xobject_names(doc: &Document, page_res: Option<&Dict>) -> HashSet<Vec<u8>> {
+    let mut names = HashSet::new();
+    let Some(xobjs) = page_res
+        .and_then(|r| r.get("XObject"))
+        .and_then(|o| doc.resolve_dict(o))
+    else {
+        return names;
+    };
+    for (k, v) in xobjs.iter() {
+        let is_image = doc
+            .resolve(v)
+            .as_stream()
+            .is_some_and(|s| s.dict.name("Subtype") == Some(b"Image"));
+        if is_image {
+            names.insert(k.clone());
+        }
+    }
+    names
+}
+
+fn is_image_do(op: &Op, image_names: &HashSet<Vec<u8>>) -> bool {
+    op.is("Do")
+        && op
+            .args
+            .first()
+            .and_then(|o| o.as_name())
+            .is_some_and(|name| image_names.contains(name))
+}
+
 /// Rewrite one page's content so each coalesced run of text-showing operations is tagged with
 /// its MCID (or marked as an artifact). `specs[i]` and `run_lengths[i]` describe run `i`, in
 /// content order; `specs.len()` and `run_lengths.len()` must agree. Existing structure tagged
-/// content is removed first; optional-content BDCs are left alone. Returns the number of text
-/// operations tagged.
+/// content is removed first; optional-content BDCs are left alone. Images are marked as artifacts.
+/// Returns the number of text operations tagged.
 pub fn inject_marked_content(
     doc: &mut Document,
     index: u32,
     specs: &[McidSpec],
     run_lengths: &[u32],
 ) -> Result<usize, EditError> {
-    if specs.len() != run_lengths.len() {
+    inject_marked_content_with_images(doc, index, specs, run_lengths, &[])
+}
+
+/// Rewrite one page's content so each coalesced run of text-showing operations and (when
+/// `image_specs` is non-empty) each image-drawing `Do` operator is tagged with its MCID or
+/// marked as an artifact.
+///
+/// When `image_specs` is empty, all images are wrapped as `/Artifact` (identical to
+/// [`inject_marked_content`]). When `image_specs` is non-empty, its length must match the number
+/// of image-drawing `Do` operators on the page (where the named XObject resolves to
+/// `/Subtype /Image`), in content order: `McidSpec::Tagged(m)` wraps the `Do` operator in
+/// `/Figure << /MCID m >> BDC ... EMC`, and `McidSpec::Artifact` wraps it in
+/// `/Artifact << >> BDC ... EMC`, cleanly outside any other `/Artifact` wrapper.
+/// Returns the number of text operations tagged.
+pub fn inject_marked_content_with_images(
+    doc: &mut Document,
+    index: u32,
+    text_specs: &[McidSpec],
+    run_lengths: &[u32],
+    image_specs: &[McidSpec],
+) -> Result<usize, EditError> {
+    if text_specs.len() != run_lengths.len() {
         return Err(EditError::RunMismatch(format!(
             "{} tag specs for {} text runs",
-            specs.len(),
+            text_specs.len(),
             run_lengths.len()
         )));
     }
@@ -317,6 +368,11 @@ pub fn inject_marked_content(
         .and_then(|r| r.get("Properties"))
         .and_then(|o| doc.resolve_dict(o))
         .cloned();
+    let image_names = if image_specs.is_empty() {
+        HashSet::new()
+    } else {
+        page_image_xobject_names(doc, page_res.as_ref())
+    };
     let raw = page_content(doc, index)?;
     let ops = content::parse(&raw);
     // 1. Remove the old structure tags; keep optional-content BDCs.
@@ -332,18 +388,34 @@ pub fn inject_marked_content(
             "run lengths cover {covered} of {text_ops} text operations"
         )));
     }
-    // 2. One marked-content sequence per run; wrap the content between runs as artifacts.
-    let mut out: Vec<Op> = Vec::with_capacity(cleaned.len() + specs.len() * 2);
+    if !image_specs.is_empty() {
+        let image_ops = cleaned
+            .iter()
+            .filter(|op| is_image_do(op, &image_names))
+            .count();
+        if image_specs.len() != image_ops {
+            return Err(EditError::RunMismatch(format!(
+                "{} image specs for {} image operations",
+                image_specs.len(),
+                image_ops
+            )));
+        }
+    }
+    // 2. One marked-content sequence per text run and (when provided) per image Do;
+    // wrap all remaining non-MC content between them as artifacts.
+    let mut out: Vec<Op> =
+        Vec::with_capacity(cleaned.len() + (text_specs.len() + image_specs.len()) * 2);
     let mut i = 0usize;
     let mut run = 0usize;
+    let mut img_idx = 0usize;
     let mut tagged = 0usize;
     while i < cleaned.len() {
         if is_text_op(&cleaned[i]) {
-            let Some(&spec) = specs.get(run) else {
+            let Some(&spec) = text_specs.get(run) else {
                 return Err(EditError::RunMismatch(format!(
                     "more text runs than tag specs ({} of {})",
                     run + 1,
-                    specs.len()
+                    text_specs.len()
                 )));
             };
             let Some(&length) = run_lengths.get(run) else {
@@ -355,6 +427,11 @@ pub fn inject_marked_content(
                 if cleaned[i].is("BDC") || cleaned[i].is("BMC") || cleaned[i].is("EMC") {
                     return Err(EditError::RunMismatch(format!(
                         "run {run} spans marked content"
+                    )));
+                }
+                if !image_specs.is_empty() && is_image_do(&cleaned[i], &image_names) {
+                    return Err(EditError::RunMismatch(format!(
+                        "run {run} spans image operation"
                     )));
                 }
                 if is_text_op(&cleaned[i]) {
@@ -390,6 +467,37 @@ pub fn inject_marked_content(
             out.push(Op::new("EMC", Vec::new()));
             tagged += seen;
             run += 1;
+        } else if !image_specs.is_empty() && is_image_do(&cleaned[i], &image_names) {
+            let Some(&spec) = image_specs.get(img_idx) else {
+                return Err(EditError::RunMismatch(format!(
+                    "more image operations than image specs ({} of {})",
+                    img_idx + 1,
+                    image_specs.len()
+                )));
+            };
+            match spec {
+                McidSpec::Tagged(mcid) => {
+                    let mut props = Dict::new();
+                    props.set("MCID", Object::Int(i64::from(mcid)));
+                    out.push(Op::new(
+                        "BDC",
+                        vec![Object::Name(b"Figure".to_vec()), Object::Dict(props)],
+                    ));
+                }
+                McidSpec::Artifact => {
+                    out.push(Op::new(
+                        "BDC",
+                        vec![
+                            Object::Name(b"Artifact".to_vec()),
+                            Object::Dict(Dict::new()),
+                        ],
+                    ));
+                }
+            }
+            out.push(cleaned[i].clone());
+            out.push(Op::new("EMC", Vec::new()));
+            img_idx += 1;
+            i += 1;
         } else if cleaned[i].is("BDC") || cleaned[i].is("BMC") || cleaned[i].is("EMC") {
             // Preserved marked-content operators (such as optional-content /OC sequences)
             // must stay outside our /Artifact wrapper so /Artifact BDC ... EMC stays
@@ -400,6 +508,7 @@ pub fn inject_marked_content(
             let start = i;
             while i < cleaned.len()
                 && !is_text_op(&cleaned[i])
+                && (image_specs.is_empty() || !is_image_do(&cleaned[i], &image_names))
                 && !cleaned[i].is("BDC")
                 && !cleaned[i].is("BMC")
                 && !cleaned[i].is("EMC")
@@ -417,10 +526,16 @@ pub fn inject_marked_content(
             out.push(Op::new("EMC", Vec::new()));
         }
     }
-    if run != specs.len() {
+    if run != text_specs.len() {
         return Err(EditError::RunMismatch(format!(
             "tagged {run} of {} text runs",
-            specs.len()
+            text_specs.len()
+        )));
+    }
+    if !image_specs.is_empty() && img_idx != image_specs.len() {
+        return Err(EditError::RunMismatch(format!(
+            "tagged {img_idx} of {} image operations",
+            image_specs.len()
         )));
     }
     let bytes = content::serialize(&out);
@@ -520,16 +635,33 @@ const XMP_PACKET: &str = r#"<?xpacket begin="\u{feff}" id="W5M0MpCehiHzreSzNTczk
 </x:xmpmeta>
 <?xpacket end="w"?>"#;
 
-/// Write a minimal XMP packet declaring PDF/UA-1. Existing metadata is replaced.
+const XMP_PACKET_UA2: &str = r#"<?xpacket begin="\u{feff}" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="" xmlns:pdfuaid="http://www.aiim.org/pdfua/ns/id/" xmlns:dc="http://purl.org/dc/elements/1.1/">
+   <dc:title><rdf:Alt><rdf:li xml:lang="x-default">__TITLE__</rdf:li></rdf:Alt></dc:title>
+   <pdfuaid:part>2</pdfuaid:part>
+   <pdfuaid:rev>2024</pdfuaid:rev>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>
+<?xpacket end="w"?>"#;
+
+/// Write a minimal XMP packet declaring PDF/UA-1 (`part == 1`) or PDF/UA-2 (`part == 2`, with
+/// `pdfuaid:rev = 2024`). Existing metadata is replaced.
 pub fn set_pdfua_metadata(doc: &mut Document, part: u8, title: &str) {
     let esc = title
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;");
-    let data = XMP_PACKET
-        .replace("__TITLE__", &esc)
-        .replace("__PART__", &part.to_string())
-        .into_bytes();
+    let data = if part == 2 {
+        XMP_PACKET_UA2.replace("__TITLE__", &esc).into_bytes()
+    } else {
+        XMP_PACKET
+            .replace("__TITLE__", &esc)
+            .replace("__PART__", &part.to_string())
+            .into_bytes()
+    };
     let mut dict = Dict::new();
     dict.set("Type", Object::Name(b"Metadata".to_vec()));
     dict.set("Subtype", Object::Name(b"XML".to_vec()));
@@ -582,10 +714,10 @@ impl TreeWriter<'_> {
         d.set("S", Object::Name(role_name(&node.role)));
         d.set("P", Object::Ref(parent));
         if let Some(alt) = &node.alt {
-            d.set("Alt", Object::String(alt.as_bytes().to_vec()));
+            d.set("Alt", Object::String(crate::xmp::encode_text(alt)));
         }
         if let Some(t) = &node.actual_text {
-            d.set("ActualText", Object::String(t.as_bytes().to_vec()));
+            d.set("ActualText", Object::String(crate::xmp::encode_text(t)));
         }
         if let Some(lang) = &node.lang {
             d.set("Lang", Object::String(lang.as_bytes().to_vec()));
@@ -594,6 +726,21 @@ impl TreeWriter<'_> {
         // these object numbers after the whole tree is written.
         if node.role == Role::Th && table.is_some() {
             d.set("A", Object::Dict(table_attributes(Some(b"Column"), &[])));
+        } else if node.role == Role::Figure
+            && let Some(bbox) = node.bbox
+        {
+            let mut layout = Dict::new();
+            layout.set("O", Object::Name(b"Layout".to_vec()));
+            layout.set(
+                "BBox",
+                Object::Array(vec![
+                    Object::Real(bbox.x0),
+                    Object::Real(bbox.y0),
+                    Object::Real(bbox.x1),
+                    Object::Real(bbox.y1),
+                ]),
+            );
+            d.set("A", Object::Dict(layout));
         }
         let this = self.doc.add(Object::Dict(d));
         self.page_of_elem.push((this, page));
@@ -1198,7 +1345,7 @@ pub fn build_structure_tree(
             elem.set("K", Object::Array(vec![Object::Dict(objr)]));
             if role == b"Form" {
                 let alt = derive_widget_tu(doc, annot);
-                elem.set("Alt", Object::String(alt.into_bytes()));
+                elem.set("Alt", Object::String(crate::xmp::encode_text(&alt)));
             }
             let elem_num = doc.add(Object::Dict(elem));
             if let Some(a) = doc.get_mut(annot).and_then(|o| o.as_dict_mut()) {
@@ -1233,6 +1380,551 @@ pub fn build_structure_tree(
         }
     }
     Ok(())
+}
+
+/// Build `/StructTreeRoot` and `/ParentTree` for the requested PDF/UA profile (`part == 1` for
+/// PDF/UA-1, `part == 2` for PDF/UA-2).
+///
+/// For `part == 1`, behavior is identical to [`build_structure_tree`]. For `part == 2`, also
+/// upgrades the document to PDF 2.0 with the standard PDF 2.0 structure namespace, a single
+/// `/Document` root element, and PDF/UA-2 structure/destination/widget repairs via
+/// [`set_pdfua2_namespaces`].
+pub fn build_structure_tree_for_profile(
+    doc: &mut Document,
+    tree: &StructureTree,
+    page_mcid_counts: &[u32],
+    part: u8,
+) -> Result<(), EditError> {
+    build_structure_tree(doc, tree, page_mcid_counts)?;
+    if part == 2 {
+        set_pdfua2_namespaces(doc);
+    }
+    Ok(())
+}
+
+const PDF2_STANDARD_NAMESPACE: &[u8] = b"http://iso.org/pdf2/ssn";
+
+/// Collect direct child object references from a structure node's `/K` entry.
+fn struct_kid_refs(doc: &Document, elem: ObjNum) -> Vec<ObjNum> {
+    let Some(k) = doc
+        .get(elem)
+        .and_then(|o| o.as_dict())
+        .and_then(|d| d.get("K"))
+    else {
+        return Vec::new();
+    };
+    match k {
+        Object::Array(items) => items.iter().filter_map(|o| o.as_ref()).collect(),
+        Object::Ref(r) => match doc.get(*r) {
+            Some(Object::Array(items)) => items.iter().filter_map(|o| o.as_ref()).collect(),
+            _ => vec![*r],
+        },
+        _ => Vec::new(),
+    }
+}
+
+/// True when an `/L` structure element already carries a `/ListNumbering` attribute whose value
+/// is not `/None`.
+fn has_valid_list_numbering(doc: &Document, d: &Dict) -> bool {
+    let check_dict = |ad: &Dict| -> bool {
+        ad.name("O") == Some(b"List")
+            && ad
+                .name("ListNumbering")
+                .is_some_and(|v| v != b"None" && !v.is_empty())
+    };
+    let Some(a) = d.get("A") else {
+        return false;
+    };
+    match doc.resolve(a) {
+        Object::Dict(ad) => check_dict(ad),
+        Object::Array(items) => items
+            .iter()
+            .filter_map(|o| doc.resolve_dict(o))
+            .any(check_dict),
+        _ => false,
+    }
+}
+
+/// Ensure embedded-file `/Filespec` dicts have a non-empty `/Desc` (ISO 14289-2 clause 8.14.1).
+fn ensure_filespec_desc_in_obj(obj: &mut Object, depth: usize) {
+    if depth > 32 {
+        return;
+    }
+    match obj {
+        Object::Dict(d) => {
+            if d.has("EF") && (d.is_type("Filespec") || d.has("F") || d.has("UF")) {
+                let has_desc = d
+                    .get("Desc")
+                    .and_then(|o| o.as_string())
+                    .map(decode_text_string)
+                    .is_some_and(|s| !s.trim().is_empty());
+                if !has_desc {
+                    let fallback = d
+                        .get("UF")
+                        .or_else(|| d.get("F"))
+                        .and_then(|o| o.as_string())
+                        .map(decode_text_string)
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| "Embedded file".to_string());
+                    d.set("Desc", Object::String(crate::xmp::encode_text(&fallback)));
+                }
+            }
+            for (_, v) in d.0.iter_mut() {
+                ensure_filespec_desc_in_obj(v, depth + 1);
+            }
+        }
+        Object::Array(arr) => {
+            for item in arr.iter_mut() {
+                ensure_filespec_desc_in_obj(item, depth + 1);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Walk the structure tree starting at `elem`, setting `/NS ns_ref` on every `StructElem`,
+/// remapping PDF 1.7-only `/Note` to `/FENote`, attaching `/ListNumbering /Disc` on any `/L`
+/// containing `/LI` -> `/Lbl` (ISO 14289-2 clause 8.2.5.25), and keeping `/Form /Alt` identical
+/// to its child widget's `/Contents` (clause 8.9.4.2).
+fn apply_pdfua2_to_elem(
+    doc: &mut Document,
+    elem: ObjNum,
+    ns_ref: ObjNum,
+    widget_contents: &HashMap<ObjNum, Vec<u8>>,
+    visited: &mut HashSet<ObjNum>,
+) {
+    if !visited.insert(elem) {
+        return;
+    }
+    let Some(d) = doc.get(elem).and_then(|o| o.as_dict()).cloned() else {
+        return;
+    };
+    let is_struct_elem = d.is_type("StructElem") || (d.has("S") && d.has("P"));
+    if !is_struct_elem {
+        return;
+    }
+    let kids = struct_kid_refs(doc, elem);
+    let mut has_lbl_in_list = false;
+    let is_list = d.name("S") == Some(b"L");
+    for &kid in &kids {
+        apply_pdfua2_to_elem(doc, kid, ns_ref, widget_contents, visited);
+        if is_list
+            && let Some(kd) = doc.get(kid).and_then(|o| o.as_dict())
+            && kd.name("S") == Some(b"LI")
+        {
+            for li_kid in struct_kid_refs(doc, kid) {
+                if doc
+                    .get(li_kid)
+                    .and_then(|o| o.as_dict())
+                    .is_some_and(|lk| lk.name("S") == Some(b"Lbl"))
+                {
+                    has_lbl_in_list = true;
+                }
+            }
+        }
+    }
+    // Check if this StructElem directly encloses a widget via OBJR and already has `/Alt`.
+    let synced_alt: Option<Vec<u8>> = if d.has("Alt") {
+        let objr_items: Vec<Object> = match d.get("K") {
+            Some(Object::Array(items)) => items.clone(),
+            Some(single) => vec![single.clone()],
+            None => Vec::new(),
+        };
+        objr_items.iter().find_map(|item| {
+            let od = doc.resolve_dict(item)?;
+            if od.is_type("OBJR")
+                && let Some(annot_ref) = od.get("Obj").and_then(|o| o.as_ref())
+            {
+                widget_contents.get(&annot_ref).cloned()
+            } else {
+                None
+            }
+        })
+    } else {
+        None
+    };
+    let needs_list_attr = is_list && has_lbl_in_list && !has_valid_list_numbering(doc, &d);
+    let is_note = d.name("S") == Some(b"Note");
+    if let Some(ed) = doc.get_mut(elem).and_then(|o| o.as_dict_mut()) {
+        ed.set("NS", Object::Ref(ns_ref));
+        if is_note {
+            ed.set("S", Object::Name(b"FENote".to_vec()));
+        }
+        if let Some(alt_bytes) = synced_alt {
+            ed.set("Alt", Object::String(alt_bytes));
+        }
+        if needs_list_attr {
+            let mut list_attr = Dict::new();
+            list_attr.set("O", Object::Name(b"List".to_vec()));
+            list_attr.set("ListNumbering", Object::Name(b"Disc".to_vec()));
+            match ed.get("A").cloned() {
+                None => ed.set("A", Object::Dict(list_attr)),
+                Some(Object::Array(mut arr)) => {
+                    arr.push(Object::Dict(list_attr));
+                    ed.set("A", Object::Array(arr));
+                }
+                Some(existing) => {
+                    ed.set("A", Object::Array(vec![existing, Object::Dict(list_attr)]));
+                }
+            }
+        }
+    }
+}
+
+/// Convert a PDF 1.7 page or named destination into a PDF 2.0 structure destination `[elem /Fit]`.
+/// Returns `None` if `dest` is already a structure destination (its first element is a StructElem).
+fn to_struct_dest(
+    doc: &Document,
+    dest: &Object,
+    page_to_elem: &HashMap<ObjNum, ObjNum>,
+    fallback: ObjNum,
+) -> Option<Object> {
+    let resolved = doc.resolve(dest);
+    match resolved {
+        Object::Array(arr) => {
+            let first = arr.first()?;
+            if let Some(r) = first.as_ref() {
+                if let Some(&elem) = page_to_elem.get(&r) {
+                    return Some(Object::Array(vec![
+                        Object::Ref(elem),
+                        Object::Name(b"Fit".to_vec()),
+                    ]));
+                }
+                let is_struct = doc
+                    .get(r)
+                    .and_then(|o| o.as_dict())
+                    .is_some_and(|d| d.is_type("StructElem") || (d.has("S") && d.has("P")));
+                if is_struct {
+                    return None;
+                }
+            }
+            Some(Object::Array(vec![
+                Object::Ref(fallback),
+                Object::Name(b"Fit".to_vec()),
+            ]))
+        }
+        Object::String(_) | Object::Name(_) => Some(Object::Array(vec![
+            Object::Ref(fallback),
+            Object::Name(b"Fit".to_vec()),
+        ])),
+        _ => None,
+    }
+}
+
+/// Ensure a `/GoTo` action dictionary carries a structure destination `/SD` (ISO 14289-2 8.8).
+fn upgrade_goto_action(
+    doc: &mut Document,
+    action: &mut Object,
+    page_to_elem: &HashMap<ObjNum, ObjNum>,
+    fallback: ObjNum,
+) {
+    match action {
+        Object::Ref(r) => {
+            let r = *r;
+            let Some(mut d) = doc.get(r).and_then(|o| o.as_dict()).cloned() else {
+                return;
+            };
+            if d.name("S") == Some(b"GoTo") && !d.has("SD") {
+                let sd = d
+                    .get("D")
+                    .and_then(|dest| to_struct_dest(doc, dest, page_to_elem, fallback))
+                    .unwrap_or_else(|| {
+                        Object::Array(vec![Object::Ref(fallback), Object::Name(b"Fit".to_vec())])
+                    });
+                d.set("SD", sd);
+                if let Some(slot) = doc.get_mut(r).and_then(|o| o.as_dict_mut()) {
+                    *slot = d;
+                }
+            }
+        }
+        Object::Dict(d) => {
+            if d.name("S") == Some(b"GoTo") && !d.has("SD") {
+                let sd = d
+                    .get("D")
+                    .and_then(|dest| to_struct_dest(doc, dest, page_to_elem, fallback))
+                    .unwrap_or_else(|| {
+                        Object::Array(vec![Object::Ref(fallback), Object::Name(b"Fit".to_vec())])
+                    });
+                d.set("SD", sd);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn upgrade_outline_tree(
+    doc: &mut Document,
+    start: ObjNum,
+    page_to_elem: &HashMap<ObjNum, ObjNum>,
+    fallback: ObjNum,
+    visited: &mut HashSet<ObjNum>,
+) {
+    let mut cur = Some(start);
+    while let Some(n) = cur {
+        if !visited.insert(n) {
+            break;
+        }
+        let Some(mut d) = doc.get(n).and_then(|o| o.as_dict()).cloned() else {
+            break;
+        };
+        let first_child = d.get("First").and_then(|o| o.as_ref());
+        let next_sibling = d.get("Next").and_then(|o| o.as_ref());
+        let mut changed = false;
+        if let Some(dest) = d.get("Dest").cloned()
+            && let Some(sd) = to_struct_dest(doc, &dest, page_to_elem, fallback)
+        {
+            d.set("Dest", sd);
+            changed = true;
+        }
+        if let Some(mut act) = d.get("A").cloned() {
+            upgrade_goto_action(doc, &mut act, page_to_elem, fallback);
+            d.set("A", act);
+            changed = true;
+        }
+        if changed && let Some(slot) = doc.get_mut(n).and_then(|o| o.as_dict_mut()) {
+            *slot = d;
+        }
+        if let Some(child) = first_child {
+            upgrade_outline_tree(doc, child, page_to_elem, fallback, visited);
+        }
+        cur = next_sibling;
+    }
+}
+
+/// Upgrade an existing document and its `/StructTreeRoot` for PDF/UA-2 (ISO 14289-2:2024):
+///
+/// - Sets PDF version to `2.0` (`doc.version` and catalog `/Version /2.0`, clause 6.1).
+/// - Creates/reuses the standard PDF 2.0 structure namespace dictionary
+///   `<< /Type /Namespace /NS (http://iso.org/pdf2/ssn) >>`, attaches `/Namespaces [ns_ref]` on
+///   `/StructTreeRoot`, and sets `/NS ns_ref` on every structure element.
+/// - Ensures `/StructTreeRoot /K` has a single `/Document` root element (clause 8.2.5.2,
+///   ISO 32005 Table 5).
+/// - Adds `/ListNumbering /Disc` to any `/L` element whose `/LI` children include `/Lbl`
+///   (clause 8.2.5.25).
+/// - Converts internal page destinations in `/Outlines`, `/OpenAction`, and `/Link` annotations
+///   to structure destinations (clause 8.8).
+/// - Ensures visible `/Widget` annotations have `/Contents` (clause 8.10.2.3) and removes
+///   forbidden `/XFA` entries from `/AcroForm` (clause 8.10.1).
+pub fn set_pdfua2_namespaces(doc: &mut Document) {
+    doc.version = "2.0".to_string();
+    doc.catalog_mut()
+        .set("Version", Object::Name(b"2.0".to_vec()));
+
+    // Ensure visible Widget annotations have `/Contents` (ISO 14289-2 clause 8.10.2.3),
+    // and keep enclosing `/Form` structure element `/Alt` identical to `/Contents` (clause 8.9.4.2).
+    let pages = doc.pages();
+    let mut widget_contents: HashMap<ObjNum, Vec<u8>> = HashMap::new();
+    for &page_num in &pages {
+        for annot in indirect_page_annots(doc, page_num) {
+            let Some(ad) = doc.get(annot).and_then(|o| o.as_dict()).cloned() else {
+                continue;
+            };
+            let flags = ad
+                .get("F")
+                .map(|o| doc.resolve(o))
+                .and_then(|o| o.as_i64())
+                .unwrap_or(0);
+            if flags & 2 == 0 && ad.name("Subtype") == Some(b"Widget") {
+                let encoded = match non_empty_string_entry(doc, &ad, "Contents") {
+                    Some(existing) => crate::xmp::encode_text(&existing),
+                    None => {
+                        let contents = derive_widget_tu(doc, annot);
+                        let enc = crate::xmp::encode_text(&contents);
+                        if let Some(d) = doc.get_mut(annot).and_then(|o| o.as_dict_mut()) {
+                            d.set("Contents", Object::String(enc.clone()));
+                        }
+                        enc
+                    }
+                };
+                widget_contents.insert(annot, encoded);
+            }
+        }
+    }
+
+    // Ensure embedded-file `/Filespec` dictionaries carry `/Desc` (ISO 14289-2 clause 8.14.1).
+    for obj in doc.objects.values_mut() {
+        ensure_filespec_desc_in_obj(obj, 0);
+    }
+
+    // Remove forbidden `/XFA` from `/AcroForm` (ISO 14289-2 clause 8.10.1).
+    if let Some(af_obj) = doc.catalog().get("AcroForm").cloned() {
+        match af_obj {
+            Object::Ref(r) => {
+                if let Some(af) = doc.get_mut(r).and_then(|o| o.as_dict_mut()) {
+                    af.remove("XFA");
+                }
+            }
+            Object::Dict(mut af) => {
+                if af.remove("XFA").is_some() {
+                    doc.catalog_mut().set("AcroForm", Object::Dict(af));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let root_ref = match doc.catalog().get("StructTreeRoot").cloned() {
+        Some(Object::Ref(r)) => r,
+        Some(Object::Dict(d)) => {
+            let r = doc.add(Object::Dict(d));
+            doc.catalog_mut().set("StructTreeRoot", Object::Ref(r));
+            r
+        }
+        _ => return,
+    };
+
+    // Find or create the PDF 2.0 standard structure namespace dictionary.
+    let existing_ns: Option<ObjNum> = doc
+        .get(root_ref)
+        .and_then(|o| o.as_dict())
+        .and_then(|r| r.get("Namespaces"))
+        .map(|o| doc.resolve(o))
+        .and_then(|o| o.as_array())
+        .and_then(|arr| {
+            arr.iter().find_map(|item| {
+                let r = item.as_ref()?;
+                let d = doc.get(r)?.as_dict()?;
+                (d.get("NS").and_then(|o| o.as_string()) == Some(PDF2_STANDARD_NAMESPACE))
+                    .then_some(r)
+            })
+        });
+    let ns_ref = match existing_ns {
+        Some(r) => r,
+        None => {
+            let mut ns = Dict::new();
+            ns.set("Type", Object::Name(b"Namespace".to_vec()));
+            ns.set("NS", Object::String(PDF2_STANDARD_NAMESPACE.to_vec()));
+            let r = doc.add(Object::Dict(ns));
+            if let Some(root_d) = doc.get_mut(root_ref).and_then(|o| o.as_dict_mut()) {
+                let mut namespaces = root_d
+                    .get("Namespaces")
+                    .and_then(|o| o.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                namespaces.push(Object::Ref(r));
+                root_d.set("Namespaces", Object::Array(namespaces));
+            }
+            r
+        }
+    };
+
+    // Ensure `/StructTreeRoot /K` has a single `/Document` root element.
+    let existing_kids: Vec<Object> = match doc
+        .get(root_ref)
+        .and_then(|o| o.as_dict())
+        .and_then(|r| r.get("K"))
+        .cloned()
+    {
+        Some(Object::Array(arr)) => arr,
+        Some(single) => vec![single],
+        None => Vec::new(),
+    };
+    let already_single_document = existing_kids.len() == 1
+        && existing_kids[0].as_ref().is_some_and(|r| {
+            doc.get(r)
+                .and_then(|o| o.as_dict())
+                .is_some_and(|d| d.name("S") == Some(b"Document"))
+        });
+    let doc_elem_ref = if already_single_document {
+        existing_kids[0].as_ref().unwrap()
+    } else {
+        let mut doc_elem = Dict::new();
+        doc_elem.set("Type", Object::Name(b"StructElem".to_vec()));
+        doc_elem.set("S", Object::Name(b"Document".to_vec()));
+        doc_elem.set("P", Object::Ref(root_ref));
+        doc_elem.set("NS", Object::Ref(ns_ref));
+        if !existing_kids.is_empty() {
+            doc_elem.set("K", Object::Array(existing_kids.clone()));
+        }
+        let de_ref = doc.add(Object::Dict(doc_elem));
+        for kid in &existing_kids {
+            if let Some(kr) = kid.as_ref()
+                && let Some(kd) = doc.get_mut(kr).and_then(|o| o.as_dict_mut())
+            {
+                kd.set("P", Object::Ref(de_ref));
+            }
+        }
+        if let Some(root_d) = doc.get_mut(root_ref).and_then(|o| o.as_dict_mut()) {
+            root_d.set("K", Object::Array(vec![Object::Ref(de_ref)]));
+        }
+        de_ref
+    };
+
+    let mut visited = HashSet::new();
+    apply_pdfua2_to_elem(doc, doc_elem_ref, ns_ref, &widget_contents, &mut visited);
+
+    // Map each page object to its top-level structure element (for structure destinations).
+    let mut page_to_elem: HashMap<ObjNum, ObjNum> = HashMap::new();
+    let doc_kids = struct_kid_refs(doc, doc_elem_ref);
+    if doc_kids.len() == pages.len() {
+        for (&page_num, &elem_num) in pages.iter().zip(doc_kids.iter()) {
+            page_to_elem.insert(page_num, elem_num);
+        }
+    } else {
+        for &page_num in &pages {
+            page_to_elem.insert(page_num, doc_elem_ref);
+        }
+    }
+
+    // Upgrade internal destinations to structure destinations (ISO 14289-2 clause 8.8).
+    if let Some(outlines_ref) = doc
+        .catalog()
+        .get("Outlines")
+        .and_then(|o| o.as_ref())
+        .and_then(|r| {
+            doc.get(r)
+                .and_then(|o| o.as_dict())
+                .and_then(|d| d.get("First"))
+                .and_then(|o| o.as_ref())
+        })
+    {
+        let mut ol_visited = HashSet::new();
+        upgrade_outline_tree(
+            doc,
+            outlines_ref,
+            &page_to_elem,
+            doc_elem_ref,
+            &mut ol_visited,
+        );
+    }
+    if let Some(open_action) = doc.catalog().get("OpenAction").cloned() {
+        match open_action {
+            Object::Array(_) | Object::String(_) | Object::Name(_) => {
+                if let Some(sd) = to_struct_dest(doc, &open_action, &page_to_elem, doc_elem_ref) {
+                    doc.catalog_mut().set("OpenAction", sd);
+                }
+            }
+            mut act => {
+                upgrade_goto_action(doc, &mut act, &page_to_elem, doc_elem_ref);
+                doc.catalog_mut().set("OpenAction", act);
+            }
+        }
+    }
+    for &page_num in &pages {
+        for annot in indirect_page_annots(doc, page_num) {
+            let Some(mut ad) = doc.get(annot).and_then(|o| o.as_dict()).cloned() else {
+                continue;
+            };
+            if ad.name("Subtype") != Some(b"Link") {
+                continue;
+            }
+            let mut changed = false;
+            if let Some(dest) = ad.get("Dest").cloned()
+                && let Some(sd) = to_struct_dest(doc, &dest, &page_to_elem, doc_elem_ref)
+            {
+                ad.set("Dest", sd);
+                changed = true;
+            }
+            if let Some(mut act) = ad.get("A").cloned() {
+                upgrade_goto_action(doc, &mut act, &page_to_elem, doc_elem_ref);
+                ad.set("A", act);
+                changed = true;
+            }
+            if changed && let Some(slot) = doc.get_mut(annot).and_then(|o| o.as_dict_mut()) {
+                *slot = ad;
+            }
+        }
+    }
 }
 
 /// Remove the structure tree, `/MarkInfo`, `/StructParents`, and annotation `/StructParent`,
@@ -1658,5 +2350,295 @@ mod tests {
         assert!(matches!(err, EditError::RunMismatch(_)));
         let err = inject_marked_content(&mut doc, 0, &[McidSpec::Tagged(0)], &[1]).unwrap_err();
         assert!(matches!(err, EditError::RunMismatch(_)));
+    }
+
+    fn add_image_xobject(doc: &mut Document, page_num: ObjNum, name: &str) -> ObjNum {
+        let mut img_dict = Dict::new();
+        img_dict.set("Type", Object::name("XObject"));
+        img_dict.set("Subtype", Object::name("Image"));
+        img_dict.set("Width", Object::Int(1));
+        img_dict.set("Height", Object::Int(1));
+        img_dict.set("ColorSpace", Object::name("DeviceRGB"));
+        img_dict.set("BitsPerComponent", Object::Int(8));
+        img_dict.set("Length", Object::Int(3));
+        let img_ref = doc.add(Object::Stream(Stream {
+            dict: img_dict,
+            data: vec![0, 0, 0],
+        }));
+        if let Some(page) = doc.get_mut(page_num).and_then(|o| o.as_dict_mut())
+            && let Some(res) = page.get_mut("Resources").and_then(|o| o.as_dict_mut())
+        {
+            let mut xobjs = res
+                .get("XObject")
+                .and_then(|o| o.as_dict())
+                .cloned()
+                .unwrap_or_default();
+            xobjs.set(name, Object::Ref(img_ref));
+            res.set("XObject", Object::Dict(xobjs));
+        }
+        img_ref
+    }
+
+    fn add_form_xobject(doc: &mut Document, page_num: ObjNum, name: &str) -> ObjNum {
+        let mut fm_dict = Dict::new();
+        fm_dict.set("Type", Object::name("XObject"));
+        fm_dict.set("Subtype", Object::name("Form"));
+        fm_dict.set(
+            "BBox",
+            Object::Array(vec![0.into(), 0.into(), 10.into(), 10.into()]),
+        );
+        fm_dict.set("Length", Object::Int(0));
+        let fm_ref = doc.add(Object::Stream(Stream {
+            dict: fm_dict,
+            data: Vec::new(),
+        }));
+        if let Some(page) = doc.get_mut(page_num).and_then(|o| o.as_dict_mut())
+            && let Some(res) = page.get_mut("Resources").and_then(|o| o.as_dict_mut())
+        {
+            let mut xobjs = res
+                .get("XObject")
+                .and_then(|o| o.as_dict())
+                .cloned()
+                .unwrap_or_default();
+            xobjs.set(name, Object::Ref(fm_ref));
+            res.set("XObject", Object::Dict(xobjs));
+        }
+        fm_ref
+    }
+
+    #[test]
+    fn inject_marked_content_with_images_tags_figure_and_artifacts_decorative() {
+        let mut doc = test_doc_with_content(
+            b"BT /F1 12 Tf 72 700 Td (Caption) Tj ET q 100 0 0 80 72 500 cm /Im0 Do Q /OC /L0 BDC q 10 0 0 10 0 0 cm /Im1 Do Q /Fm0 Do EMC",
+        );
+        let page = doc.pages()[0];
+        add_image_xobject(&mut doc, page, "Im0");
+        add_image_xobject(&mut doc, page, "Im1");
+        add_form_xobject(&mut doc, page, "Fm0");
+
+        let tagged = inject_marked_content_with_images(
+            &mut doc,
+            0,
+            &[McidSpec::Tagged(0)],
+            &[1],
+            &[McidSpec::Tagged(1), McidSpec::Artifact],
+        )
+        .unwrap();
+        assert_eq!(tagged, 1);
+
+        let content = page_content(&doc, 0).unwrap();
+        assert_eq!(mcids_in(&content), vec![0, 1]);
+
+        let ops = content::parse(&content);
+        let mut stack: Vec<String> = Vec::new();
+        let mut saw_figure_im0 = false;
+        let mut saw_artifact_im1 = false;
+        for (idx, op) in ops.iter().enumerate() {
+            if op.is("BDC") || op.is("BMC") {
+                let tag = op
+                    .args
+                    .first()
+                    .and_then(|o| o.as_name())
+                    .map(|n| String::from_utf8_lossy(n).into_owned())
+                    .unwrap_or_default();
+                if tag == "Figure" {
+                    assert!(
+                        !stack.iter().any(|t| t == "Artifact"),
+                        "/Figure must not be nested inside /Artifact: stack={stack:?}"
+                    );
+                    let mcid = op
+                        .args
+                        .get(1)
+                        .and_then(|o| o.as_dict())
+                        .and_then(|d| d.get("MCID"))
+                        .and_then(|o| o.as_i64());
+                    assert_eq!(mcid, Some(1));
+                    assert!(ops[idx + 1].is("Do"));
+                    assert_eq!(
+                        ops[idx + 1].args.first().and_then(|o| o.as_name()),
+                        Some(b"Im0".as_slice())
+                    );
+                    assert!(ops[idx + 2].is("EMC"));
+                    saw_figure_im0 = true;
+                }
+                stack.push(tag);
+            } else if op.is("EMC") {
+                assert!(stack.pop().is_some(), "unmatched EMC");
+            } else if op.is("Do") && op.args.first().and_then(|o| o.as_name()) == Some(b"Im1") {
+                assert_eq!(stack.last().map(String::as_str), Some("Artifact"));
+                saw_artifact_im1 = true;
+            }
+        }
+        assert!(stack.is_empty(), "unclosed BDCs: {stack:?}");
+        assert!(saw_figure_im0, "Im0 must be wrapped in /Figure MCID 1");
+        assert!(saw_artifact_im1, "Im1 must be wrapped in /Artifact");
+
+        // Mismatched image_specs count is rejected.
+        let err = inject_marked_content_with_images(
+            &mut doc,
+            0,
+            &[McidSpec::Tagged(0)],
+            &[1],
+            &[McidSpec::Tagged(1)],
+        )
+        .unwrap_err();
+        assert!(matches!(err, EditError::RunMismatch(_)));
+    }
+
+    #[test]
+    fn figure_node_writes_alt_and_layout_bbox_attributes() {
+        use pagetree_core::ir::Rect;
+
+        let mut doc = test_doc_with_content(b"BT /F1 12 Tf 72 700 Td (Hi) Tj ET /Im0 Do");
+        let page = doc.pages()[0];
+        add_image_xobject(&mut doc, page, "Im0");
+
+        let mut root = StructNode::new(0, Role::Document);
+        let mut sect = StructNode::new(1, Role::Sect);
+        let mut p = StructNode::new(2, Role::P);
+        p.children.push(StructChild::Mcid(0));
+        let mut fig = StructNode::new(3, Role::Figure);
+        fig.alt = Some("Bar chart of quarterly sales".to_string());
+        fig.bbox = Some(Rect::new(72.0, 400.0, 272.0, 560.0));
+        fig.children.push(StructChild::Mcid(1));
+        sect.children.push(StructChild::Node(p));
+        sect.children.push(StructChild::Node(fig));
+        root.children.push(StructChild::Node(sect));
+        let tree = StructureTree { root };
+
+        build_structure_tree(&mut doc, &tree, &[2]).unwrap();
+
+        let root_ref = doc
+            .catalog()
+            .get("StructTreeRoot")
+            .and_then(|o| o.as_ref())
+            .unwrap();
+        let sect_ref = kid_refs(&doc, root_ref)[0];
+        let fig_ref = kid_refs(&doc, sect_ref)[1];
+        let fig_dict = doc.get(fig_ref).and_then(|o| o.as_dict()).unwrap();
+        assert_eq!(fig_dict.name("S"), Some(b"Figure".as_slice()));
+        assert_eq!(
+            fig_dict.get("Alt").and_then(|o| o.as_string()),
+            Some(b"Bar chart of quarterly sales".as_slice())
+        );
+        let attr = fig_dict.get("A").and_then(|o| o.as_dict()).unwrap();
+        assert_eq!(attr.name("O"), Some(b"Layout".as_slice()));
+        let bbox = attr.get("BBox").and_then(|o| o.as_array()).unwrap();
+        let vals: Vec<f64> = bbox.iter().filter_map(|o| o.as_f64()).collect();
+        assert_eq!(vals, vec![72.0, 400.0, 272.0, 560.0]);
+    }
+
+    #[test]
+    fn pdfua2_metadata_namespaces_single_document_root_and_list_numbering() {
+        let mut doc = test_doc_with_content(b"BT /F1 12 Tf 72 700 Td (Item) Tj ET");
+        let page = doc.pages()[0];
+        // Add an Outline item with a page destination to verify structure destination conversion.
+        let mut ol_item = Dict::new();
+        ol_item.set("Title", Object::String(b"Intro".to_vec()));
+        ol_item.set(
+            "Dest",
+            Object::Array(vec![Object::Ref(page), Object::name("Fit")]),
+        );
+        let ol_item_ref = doc.add(Object::Dict(ol_item));
+        let mut outlines = Dict::new();
+        outlines.set("Type", Object::name("Outlines"));
+        outlines.set("First", Object::Ref(ol_item_ref));
+        outlines.set("Last", Object::Ref(ol_item_ref));
+        let outlines_ref = doc.add(Object::Dict(outlines));
+        doc.catalog_mut().set("Outlines", Object::Ref(outlines_ref));
+
+        // Build a tree with Sect -> L -> LI -> (Lbl, LBody)
+        let mut root = StructNode::new(0, Role::Document);
+        let mut sect = StructNode::new(1, Role::Sect);
+        let mut list = StructNode::new(2, Role::L);
+        let mut li = StructNode::new(3, Role::Li);
+        let lbl = StructNode::new(4, Role::Lbl);
+        let mut lbody = StructNode::new(5, Role::LBody);
+        lbody.children.push(StructChild::Mcid(0));
+        li.children.push(StructChild::Node(lbl));
+        li.children.push(StructChild::Node(lbody));
+        list.children.push(StructChild::Node(li));
+        sect.children.push(StructChild::Node(list));
+        root.children.push(StructChild::Node(sect));
+        let tree = StructureTree { root };
+
+        build_structure_tree_for_profile(&mut doc, &tree, &[1], 2).unwrap();
+        set_pdfua_metadata(&mut doc, 2, "UA-2 Test");
+        // Calling set_pdfua2_namespaces again must be idempotent.
+        set_pdfua2_namespaces(&mut doc);
+
+        assert_eq!(doc.version, "2.0");
+        assert_eq!(doc.catalog().name("Version"), Some(b"2.0".as_slice()));
+
+        // XMP declares pdfuaid:part = 2 and pdfuaid:rev = 2024.
+        let meta_ref = doc
+            .catalog()
+            .get("Metadata")
+            .and_then(|o| o.as_ref())
+            .unwrap();
+        let meta = doc.get(meta_ref).and_then(|o| o.as_stream()).unwrap();
+        let xmp = std::str::from_utf8(&meta.data).unwrap();
+        assert!(xmp.contains("<pdfuaid:part>2</pdfuaid:part>"));
+        assert!(xmp.contains("<pdfuaid:rev>2024</pdfuaid:rev>"));
+
+        // StructTreeRoot has single /Document root and PDF 2.0 namespace.
+        let root_ref = doc
+            .catalog()
+            .get("StructTreeRoot")
+            .and_then(|o| o.as_ref())
+            .unwrap();
+        let st_root = doc.get(root_ref).and_then(|o| o.as_dict()).unwrap();
+        let namespaces = st_root
+            .get("Namespaces")
+            .and_then(|o| o.as_array())
+            .unwrap();
+        assert_eq!(namespaces.len(), 1);
+        let ns_ref = namespaces[0].as_ref().unwrap();
+        let ns_dict = doc.get(ns_ref).and_then(|o| o.as_dict()).unwrap();
+        assert_eq!(ns_dict.name("Type"), Some(b"Namespace".as_slice()));
+        assert_eq!(
+            ns_dict.get("NS").and_then(|o| o.as_string()),
+            Some(b"http://iso.org/pdf2/ssn".as_slice())
+        );
+
+        let top_kids = kid_refs(&doc, root_ref);
+        assert_eq!(
+            top_kids.len(),
+            1,
+            "StructTreeRoot must have single Document"
+        );
+        let doc_elem_ref = top_kids[0];
+        let doc_elem = doc.get(doc_elem_ref).and_then(|o| o.as_dict()).unwrap();
+        assert_eq!(doc_elem.name("S"), Some(b"Document".as_slice()));
+        assert_eq!(doc_elem.get("NS").and_then(|o| o.as_ref()), Some(ns_ref));
+
+        let sect_ref = kid_refs(&doc, doc_elem_ref)[0];
+        let sect_d = doc.get(sect_ref).and_then(|o| o.as_dict()).unwrap();
+        assert_eq!(sect_d.get("P").and_then(|o| o.as_ref()), Some(doc_elem_ref));
+        assert_eq!(sect_d.get("NS").and_then(|o| o.as_ref()), Some(ns_ref));
+
+        let list_ref = kid_refs(&doc, sect_ref)[0];
+        let list_d = doc.get(list_ref).and_then(|o| o.as_dict()).unwrap();
+        assert_eq!(list_d.get("NS").and_then(|o| o.as_ref()), Some(ns_ref));
+        let list_attr = list_d.get("A").and_then(|o| o.as_dict()).unwrap();
+        assert_eq!(list_attr.name("O"), Some(b"List".as_slice()));
+        assert_eq!(list_attr.name("ListNumbering"), Some(b"Disc".as_slice()));
+
+        // Outline item's /Dest must now target sect_ref (structure destination), not page.
+        let ol_after = doc.get(ol_item_ref).and_then(|o| o.as_dict()).unwrap();
+        let dest = ol_after.get("Dest").and_then(|o| o.as_array()).unwrap();
+        assert_eq!(dest[0].as_ref(), Some(sect_ref));
+
+        // Part 1 metadata must NOT include pdfuaid:rev.
+        set_pdfua_metadata(&mut doc, 1, "UA-1 Test");
+        let meta1_ref = doc
+            .catalog()
+            .get("Metadata")
+            .and_then(|o| o.as_ref())
+            .unwrap();
+        let meta1 = doc.get(meta1_ref).and_then(|o| o.as_stream()).unwrap();
+        let xmp1 = std::str::from_utf8(&meta1.data).unwrap();
+        assert!(xmp1.contains("<pdfuaid:part>1</pdfuaid:part>"));
+        assert!(!xmp1.contains("pdfuaid:rev"));
     }
 }
