@@ -674,6 +674,7 @@ mod tests {
             mcid: Some(mcid),
             advance: 40.0,
             source_index: mcid,
+            source_count: 1,
         }
     }
 

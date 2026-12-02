@@ -605,6 +605,7 @@ mod tests {
             mcid: Some(source),
             advance: width,
             source_index: source,
+            source_count: 1,
         }
     }
 
