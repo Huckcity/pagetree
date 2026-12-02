@@ -190,16 +190,35 @@ struct Elem<'a> {
     lang: Option<String>,
     mcids: Vec<u32>,
     kid_roles: Vec<String>,
+    kid_indices: Vec<usize>,
 }
 
 struct Walker<'a> {
     doc: &'a Document,
     roles: &'a BTreeMap<String, String>,
     elems: Vec<Elem<'a>>,
+    root_kids: Vec<usize>,
     seen: HashSet<u32>,
 }
 
-fn resolve_role(roles: &BTreeMap<String, String>, raw: &str) -> (String, bool) {
+pub(crate) fn load_role_map(doc: &Document, root: &Dict) -> BTreeMap<String, String> {
+    let mut roles = BTreeMap::new();
+    if let Some(rm) = root
+        .get("RoleMap")
+        .map(|o| doc.resolve(o))
+        .and_then(|o| o.as_dict())
+    {
+        for (k, v) in rm.iter() {
+            let key = String::from_utf8_lossy(k).into_owned();
+            if let Some(val) = name_of(doc, v) {
+                roles.insert(key, val);
+            }
+        }
+    }
+    roles
+}
+
+pub(crate) fn resolve_role(roles: &BTreeMap<String, String>, raw: &str) -> (String, bool) {
     let mut cur = raw.to_string();
     let mut seen = BTreeSet::new();
     for _ in 0..32 {
@@ -307,7 +326,12 @@ impl<'a> Walker<'a> {
             lang: txt(self.doc, d, "Lang"),
             mcids: Vec::new(),
             kid_roles: Vec::new(),
+            kid_indices: Vec::new(),
         });
+        match parent {
+            Some(p) => self.elems[p].kid_indices.push(idx),
+            None => self.root_kids.push(idx),
+        }
         if let Some(k) = d.get("K") {
             self.walk_k(k, Some(idx), Some(idx), depth + 1);
         }
@@ -367,6 +391,109 @@ fn attr_dicts<'a>(doc: &'a Document, d: &'a Dict) -> Vec<&'a Dict> {
         }
     }
     out
+}
+
+fn class_attr_dicts<'a>(
+    doc: &'a Document,
+    d: &'a Dict,
+    class_map: Option<&'a Dict>,
+) -> Vec<&'a Dict> {
+    let mut out = attr_dicts(doc, d);
+    let Some(cm) = class_map else {
+        return out;
+    };
+    let Some(c) = d.get("C").map(|o| doc.resolve(o)) else {
+        return out;
+    };
+    let mut push_class = |name: &[u8]| {
+        let Ok(s) = std::str::from_utf8(name) else {
+            return;
+        };
+        let Some(entry) = cm.get(s).map(|o| doc.resolve(o)) else {
+            return;
+        };
+        if let Some(ad) = entry.as_dict() {
+            out.push(ad);
+        } else if let Some(items) = entry.as_array() {
+            for it in items {
+                if let Some(ad) = doc.resolve(it).as_dict() {
+                    out.push(ad);
+                }
+            }
+        }
+    };
+    if let Some(n) = c.as_name() {
+        push_class(n);
+    } else if let Some(items) = c.as_array() {
+        for it in items {
+            if let Some(n) = doc.resolve(it).as_name() {
+                push_class(n);
+            }
+        }
+    }
+    out
+}
+
+fn table_span(doc: &Document, d: &Dict, class_map: Option<&Dict>, key: &str) -> usize {
+    for a in class_attr_dicts(doc, d, class_map) {
+        if let Some(v) = a.get(key).and_then(|o| int_of(doc, o))
+            && v >= 1
+        {
+            return (v as usize).min(1000);
+        }
+    }
+    1
+}
+
+/// Check that all rows of a Table span the same number of columns (taking ColSpan and RowSpan
+/// into account), matching ISO 14289-1 7.2.
+fn table_columns_consistent(
+    doc: &Document,
+    elems: &[Elem<'_>],
+    table_idx: usize,
+    class_map: Option<&Dict>,
+) -> bool {
+    let mut rows: Vec<usize> = Vec::new();
+    for &kid in &elems[table_idx].kid_indices {
+        match elems[kid].role.as_str() {
+            "TR" => rows.push(kid),
+            "THead" | "TBody" | "TFoot" => {
+                for &gk in &elems[kid].kid_indices {
+                    if elems[gk].role == "TR" {
+                        rows.push(gk);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if rows.len() < 2 {
+        return true;
+    }
+    let mut extra = vec![0usize; rows.len()];
+    let mut expected: Option<usize> = None;
+    for (r, &row_idx) in rows.iter().enumerate() {
+        let mut cols = extra[r];
+        for &cell_idx in &elems[row_idx].kid_indices {
+            if !matches!(elems[cell_idx].role.as_str(), "TH" | "TD") {
+                continue;
+            }
+            let cs = table_span(doc, elems[cell_idx].dict, class_map, "ColSpan");
+            let rs = table_span(doc, elems[cell_idx].dict, class_map, "RowSpan");
+            cols += cs;
+            for dr in 1..rs {
+                if r + dr < rows.len() {
+                    extra[r + dr] += cs;
+                }
+            }
+        }
+        match expected {
+            None => expected = Some(cols),
+            Some(e) if e != cols => return false,
+            _ => {}
+        }
+    }
+    true
 }
 
 fn scope_of(doc: &Document, d: &Dict) -> Option<String> {
@@ -493,19 +620,11 @@ pub(crate) fn check(
     checks: &mut u32,
 ) {
     *checks += 6;
-    let mut roles: BTreeMap<String, String> = BTreeMap::new();
-    if let Some(rm) = root
-        .get("RoleMap")
+    let roles = load_role_map(doc, root);
+    let class_map = root
+        .get("ClassMap")
         .map(|o| doc.resolve(o))
-        .and_then(|o| o.as_dict())
-    {
-        for (k, v) in rm.iter() {
-            let key = String::from_utf8_lossy(k).into_owned();
-            if let Some(val) = name_of(doc, v) {
-                roles.insert(key, val);
-            }
-        }
-    }
+        .and_then(|o| o.as_dict());
 
     // RoleMap cycles and remapping of standard types.
     for key in roles.keys() {
@@ -544,12 +663,14 @@ pub(crate) fn check(
         doc,
         roles: &roles,
         elems: Vec::new(),
+        root_kids: Vec::new(),
         seen: HashSet::new(),
     };
     if let Some(k) = root.get("K") {
         walker.walk_k(k, None, None, 0);
     }
     let elems = walker.elems;
+    let root_kids = walker.root_kids;
 
     // 7.1.5: every non-standard structure type must terminate at a standard one.
     let mut checked_roles = BTreeSet::new();
@@ -680,15 +801,29 @@ pub(crate) fn check(
 
     // 7.2: parent/child constraints for tables, lists and TOC entries.
     let mut bad_table = 0u32;
+    let mut bad_table_cols = 0u32;
     let mut bad_list = 0u32;
     let mut bad_toc = 0u32;
     let mut heading_levels: Vec<u8> = Vec::new();
+    let mut uses_h = false;
+    let mut multi_h_nodes = 0u32;
     let mut formula_missing = 0u32;
-    for e in &elems {
+    if root_kids.iter().filter(|&&i| elems[i].role == "H").count() > 1 {
+        multi_h_nodes += 1;
+    }
+    for (idx, e) in elems.iter().enumerate() {
+        if e.kid_roles.iter().filter(|r| r.as_str() == "H").count() > 1 {
+            multi_h_nodes += 1;
+        }
         let parent_role = e.parent.and_then(|p| elems.get(p)).map(|p| p.role.as_str());
         match e.role.as_str() {
+            "H" => uses_h = true,
             "TR" => {
-                if !matches!(parent_role, Some("Table" | "THead" | "TBody" | "TFoot")) {
+                if !matches!(parent_role, Some("Table" | "THead" | "TBody" | "TFoot"))
+                    || e.kid_roles
+                        .iter()
+                        .any(|r| !matches!(r.as_str(), "TH" | "TD"))
+                {
                     bad_table += 1;
                 }
             }
@@ -728,6 +863,9 @@ pub(crate) fn check(
                     || ((heads > 0 || foots > 0) && bodies == 0)
                 {
                     bad_table += 1;
+                }
+                if !table_columns_consistent(doc, &elems, idx, class_map) {
+                    bad_table_cols += 1;
                 }
             }
             "LI" => {
@@ -799,6 +937,33 @@ pub(crate) fn check(
             "ua-table-structure",
             "ISO 14289-1 7.2",
             format!("{bad_table} table structure element(s) violate the Table/TR/TH/TD hierarchy"),
+            false,
+        );
+    }
+    if bad_table_cols > 0 {
+        add(
+            out,
+            "ua-table-columns",
+            "ISO 14289-1 7.2",
+            format!("{bad_table_cols} table(s) have rows spanning different numbers of columns"),
+            false,
+        );
+    }
+    if multi_h_nodes > 0 {
+        add(
+            out,
+            "ua-heading-h-multiple",
+            "ISO 14289-1 7.4.4",
+            format!("{multi_h_nodes} structure node(s) contain more than one child H heading"),
+            false,
+        );
+    }
+    if uses_h && !heading_levels.is_empty() {
+        add(
+            out,
+            "ua-heading-mixed",
+            "ISO 14289-1 7.4.4",
+            "document mixes unnumbered H headings with numbered H1-H6 headings",
             false,
         );
     }

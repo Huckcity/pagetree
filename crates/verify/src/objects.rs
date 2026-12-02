@@ -1,11 +1,12 @@
-//! Annotations, form fields and embedded files (ISO 14289-1 7.11, 7.18).
+//! Annotations, form fields, optional content, security, XObjects and embedded files
+//! (ISO 14289-1 7.10, 7.11, 7.16, 7.18, 7.20).
 
-use crate::structure::ParentTree;
-use crate::{add_at, array_of, int_of, name_of, text_of};
+use crate::structure::{ParentTree, load_role_map, resolve_role};
+use crate::{add, add_at, array_of, int_of, name_of, text_of};
 use pagetree_core::report::Finding;
 use pagetree_pdfobj::document::Document;
 use pagetree_pdfobj::object::{Dict, Object};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 #[derive(Clone, Copy)]
 struct Rect {
@@ -85,10 +86,16 @@ fn alt_ok(doc: &Document, d: &Dict) -> bool {
         .is_some_and(|s| !s.trim().is_empty())
 }
 
-fn elem_role_ok(pt: &ParentTree, key: i64, role: &str) -> bool {
+fn elem_role_ok(
+    doc: &Document,
+    pt: &ParentTree,
+    roles: &BTreeMap<String, String>,
+    key: i64,
+    role: &str,
+) -> bool {
     pt.single_elem(key)
-        .and_then(|e| e.name("S"))
-        .is_some_and(|n| n == role.as_bytes())
+        .and_then(|e| e.get("S").and_then(|o| name_of(doc, o)))
+        .is_some_and(|raw| resolve_role(roles, &raw).0 == role)
 }
 
 fn widget_has_alt(pt: Option<&ParentTree>, doc: &Document, widget: &Dict) -> bool {
@@ -105,6 +112,7 @@ fn check_annotations(
     doc: &Document,
     pages: &[u32],
     pt: Option<&ParentTree>,
+    roles: &BTreeMap<String, String>,
     out: &mut Vec<Finding>,
 ) {
     for (index, page) in pages.iter().copied().enumerate() {
@@ -118,6 +126,19 @@ fn check_annotations(
         else {
             continue;
         };
+        // 7.18.3: every page with annotations shall have /Tabs /S.
+        let has_annot_dict = annots.iter().any(|a| doc.resolve(a).as_dict().is_some());
+        if has_annot_dict && pd.get("Tabs").and_then(|o| name_of(doc, o)).as_deref() != Some("S") {
+            add_at(
+                out,
+                "ua-page-tabs",
+                "ISO 14289-1 7.18.3",
+                "page with annotation(s) does not set /Tabs /S",
+                true,
+                Some(index as u32),
+                Some(page),
+            );
+        }
         let crop = page_crop(doc, page);
         for a in annots {
             let Some(d) = doc.resolve(a).as_dict() else {
@@ -137,12 +158,44 @@ fn check_annotations(
             let excluded = hidden || outside;
             let is_widget = subtype == "Widget";
             let is_link = subtype == "Link";
+            let is_printer_mark = subtype == "PrinterMark";
             let struct_parent = d.get("StructParent").and_then(|o| int_of(doc, o));
 
             if !excluded {
+                // 7.18.2: TrapNet annotations are not permitted.
+                if subtype == "TrapNet" {
+                    add_at(
+                        out,
+                        "ua-annot-trapnet",
+                        "ISO 14289-1 7.18.2",
+                        "TrapNet annotation is not permitted in PDF/UA",
+                        false,
+                        Some(index as u32),
+                        a.as_ref(),
+                    );
+                }
+
+                // 7.18.8: PrinterMark annotations must be artifacts, not in logical structure.
+                if is_printer_mark {
+                    let in_struct = struct_parent
+                        .is_some_and(|key| pt.is_some_and(|pt| pt.single_elem(key).is_some()));
+                    if in_struct {
+                        add_at(
+                            out,
+                            "ua-annot-printermark",
+                            "ISO 14289-1 7.18.8",
+                            "PrinterMark annotation is included in logical structure instead of being an artifact",
+                            false,
+                            Some(index as u32),
+                            a.as_ref(),
+                        );
+                    }
+                }
+
                 // 7.18.1.1: other annotations are nested in an Annot structure element.
-                if !is_widget && subtype != "PrinterMark" && !is_link {
-                    let ok = struct_parent.is_some_and(|key| elem_role_ok_pt(pt, key, "Annot"));
+                if !is_widget && !is_printer_mark && !is_link && subtype != "TrapNet" {
+                    let ok = struct_parent
+                        .is_some_and(|key| elem_role_ok_pt(doc, pt, roles, key, "Annot"));
                     if !ok {
                         add_at(
                             out,
@@ -159,7 +212,7 @@ fn check_annotations(
                 }
 
                 // 7.18.1.2: Contents or alternative text on the enclosing element.
-                if !is_widget {
+                if !is_widget && !is_printer_mark {
                     let alt = struct_parent
                         .and_then(|key| pt.and_then(|pt| pt.single_elem(key)))
                         .is_some_and(|e| alt_ok(doc, e));
@@ -171,6 +224,23 @@ fn check_annotations(
                             format!(
                                 "{subtype} annotation has neither /Contents nor an /Alt on its structure element"
                             ),
+                            false,
+                            Some(index as u32),
+                            a.as_ref(),
+                        );
+                    }
+                }
+
+                // 7.18.5.1: Links are nested in a Link structure element.
+                if is_link {
+                    let ok = struct_parent
+                        .is_some_and(|key| elem_role_ok_pt(doc, pt, roles, key, "Link"));
+                    if !ok {
+                        add_at(
+                            out,
+                            "ua-link-structure",
+                            "ISO 14289-1 7.18.5",
+                            "Link annotation is not nested in a /Link structure element",
                             false,
                             Some(index as u32),
                             a.as_ref(),
@@ -193,7 +263,8 @@ fn check_annotations(
 
                 // 7.18.4: a Widget is nested in a Form structure element.
                 if is_widget {
-                    let ok = struct_parent.is_some_and(|key| elem_role_ok_pt(pt, key, "Form"));
+                    let ok = struct_parent
+                        .is_some_and(|key| elem_role_ok_pt(doc, pt, roles, key, "Form"));
                     if !ok {
                         add_at(
                             out,
@@ -228,8 +299,14 @@ fn check_annotations(
     }
 }
 
-fn elem_role_ok_pt(pt: Option<&ParentTree>, key: i64, role: &str) -> bool {
-    pt.is_some_and(|pt| elem_role_ok(pt, key, role))
+fn elem_role_ok_pt(
+    doc: &Document,
+    pt: Option<&ParentTree>,
+    roles: &BTreeMap<String, String>,
+    key: i64,
+    role: &str,
+) -> bool {
+    pt.is_some_and(|pt| elem_role_ok(doc, pt, roles, key, role))
 }
 
 fn check_fields(doc: &Document, pt: Option<&ParentTree>, out: &mut Vec<Finding>) {
@@ -362,13 +439,273 @@ fn check_embedded_files(doc: &Document, out: &mut Vec<Finding>) {
     }
 }
 
+fn check_optional_content(doc: &Document, out: &mut Vec<Finding>) {
+    let Some(oc) = doc
+        .catalog()
+        .get("OCProperties")
+        .map(|o| doc.resolve(o))
+        .and_then(|o| o.as_dict())
+    else {
+        return;
+    };
+    let mut configs: Vec<(&Dict, Option<u32>)> = Vec::new();
+    if let Some(d_obj) = oc.get("D")
+        && let Some(d) = doc.resolve(d_obj).as_dict()
+    {
+        configs.push((d, d_obj.as_ref()));
+    }
+    if let Some(cfgs) = oc.get("Configs").and_then(|o| array_of(doc, o)) {
+        for c_obj in cfgs {
+            if let Some(d) = doc.resolve(c_obj).as_dict() {
+                configs.push((d, c_obj.as_ref()));
+            }
+        }
+    }
+    for (cfg, obj_num) in configs {
+        // 7.10 t1: each optional content configuration dictionary must have a non-empty /Name.
+        let name_ok = cfg
+            .get("Name")
+            .and_then(|o| text_of(doc, o))
+            .is_some_and(|s| !s.is_empty());
+        if !name_ok {
+            add_at(
+                out,
+                "ua-oc-name",
+                "ISO 14289-1 7.10",
+                "optional content configuration dictionary has a missing or empty /Name",
+                false,
+                None,
+                obj_num,
+            );
+        }
+        // 7.10 t2: /AS key shall not appear in any optional content configuration dictionary.
+        if cfg
+            .get("AS")
+            .map(|o| doc.resolve(o))
+            .is_some_and(|o| !matches!(o, Object::Null))
+        {
+            add_at(
+                out,
+                "ua-oc-as",
+                "ISO 14289-1 7.10",
+                "optional content configuration dictionary contains a forbidden /AS key",
+                false,
+                None,
+                obj_num,
+            );
+        }
+    }
+}
+
+fn check_security(doc: &Document, out: &mut Vec<Finding>) {
+    let Some(enc_obj) = doc.trailer.get("Encrypt") else {
+        return;
+    };
+    let Some(enc) = doc.resolve(enc_obj).as_dict() else {
+        return;
+    };
+    let p_ok = enc
+        .get("P")
+        .and_then(|o| int_of(doc, o))
+        .is_some_and(|p| (p & 512) == 512);
+    if !p_ok {
+        add(
+            out,
+            "ua-encrypt-permissions",
+            "ISO 14289-1 7.16",
+            "encrypted file lacks /P with bit 10 (accessibility text/graphics extraction) set",
+            false,
+        );
+    }
+}
+
+fn valid_multilang_alt(doc: &Document, o: &Object) -> bool {
+    let Some(items) = array_of(doc, o) else {
+        return false;
+    };
+    if items.len() < 2 || !items.len().is_multiple_of(2) {
+        return false;
+    }
+    for pair in items.as_chunks::<2>().0 {
+        if doc.resolve(&pair[0]).as_string().is_none() {
+            return false;
+        }
+        let Some(txt) = text_of(doc, &pair[1]) else {
+            return false;
+        };
+        if txt.is_empty() {
+            return false;
+        }
+    }
+    true
+}
+
+fn check_media_clip_dict(doc: &Document, d: &Dict, obj_num: Option<u32>, out: &mut Vec<Finding>) {
+    // 7.18.6.2 t1: /CT key is required in media clip data dictionary.
+    let has_ct = d
+        .get("CT")
+        .map(|o| doc.resolve(o))
+        .and_then(|o| o.as_string())
+        .is_some();
+    if !has_ct {
+        add_at(
+            out,
+            "ua-mediaclip-ct",
+            "ISO 14289-1 7.18.6.2",
+            "media clip data dictionary is missing required /CT key",
+            false,
+            None,
+            obj_num,
+        );
+    }
+    // 7.18.6.2 t2: /Alt key (multi-language text array) is required and must be valid.
+    let alt_ok = d.get("Alt").is_some_and(|o| valid_multilang_alt(doc, o));
+    if !alt_ok {
+        add_at(
+            out,
+            "ua-mediaclip-alt",
+            "ISO 14289-1 7.18.6.2",
+            "media clip data dictionary has missing or invalid /Alt multi-language text array",
+            false,
+            None,
+            obj_num,
+        );
+    }
+}
+
+fn check_media_clips(doc: &Document, out: &mut Vec<Finding>) {
+    fn scan_obj(
+        doc: &Document,
+        obj: &Object,
+        owner: Option<u32>,
+        seen_objs: &mut HashSet<u32>,
+        checked_ptrs: &mut HashSet<*const Dict>,
+        out: &mut Vec<Finding>,
+        depth: usize,
+    ) {
+        if depth > 24 {
+            return;
+        }
+        match obj {
+            Object::Ref(r) => {
+                if !seen_objs.insert(*r) {
+                    return;
+                }
+                if let Some(target) = doc.get(*r) {
+                    scan_obj(
+                        doc,
+                        target,
+                        Some(*r),
+                        seen_objs,
+                        checked_ptrs,
+                        out,
+                        depth + 1,
+                    );
+                }
+            }
+            Object::Dict(d) => {
+                let is_mcd = d.name("S") == Some(b"MCD")
+                    && (d.name("Type") == Some(b"MediaClip") || d.has("D"));
+                if is_mcd && checked_ptrs.insert(d as *const Dict) {
+                    check_media_clip_dict(doc, d, owner, out);
+                }
+                for (k, v) in d.iter() {
+                    if matches!(
+                        k.as_slice(),
+                        b"A" | b"AA"
+                            | b"R"
+                            | b"C"
+                            | b"D"
+                            | b"Next"
+                            | b"Names"
+                            | b"Kids"
+                            | b"Renditions"
+                    ) {
+                        scan_obj(doc, v, owner, seen_objs, checked_ptrs, out, depth + 1);
+                    }
+                }
+            }
+            Object::Array(items) => {
+                for it in items {
+                    scan_obj(doc, it, owner, seen_objs, checked_ptrs, out, depth + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut seen_objs = HashSet::new();
+    let mut checked_ptrs = HashSet::new();
+    for (num, obj) in doc.objects.iter() {
+        if let Some(d) = obj.as_dict() {
+            let is_mcd =
+                d.name("S") == Some(b"MCD") && (d.name("Type") == Some(b"MediaClip") || d.has("D"));
+            let is_screen_or_rendition = d.name("Subtype") == Some(b"Screen")
+                || d.name("Type") == Some(b"Rendition")
+                || d.name("S") == Some(b"Rendition")
+                || d.name("Type") == Some(b"MediaClip");
+            if is_mcd || is_screen_or_rendition {
+                seen_objs.insert(*num);
+                scan_obj(
+                    doc,
+                    obj,
+                    Some(*num),
+                    &mut seen_objs,
+                    &mut checked_ptrs,
+                    out,
+                    0,
+                );
+            }
+        }
+    }
+    // Also check inline dicts under Catalog /Names /Renditions.
+    if let Some(names) = doc.catalog().get("Names") {
+        scan_obj(doc, names, None, &mut seen_objs, &mut checked_ptrs, out, 0);
+    }
+}
+
+fn check_reference_xobjects(doc: &Document, out: &mut Vec<Finding>) {
+    for (num, obj) in doc.objects.iter() {
+        let Some(s) = obj.as_stream() else {
+            continue;
+        };
+        if s.dict.name("Subtype") != Some(b"Form") {
+            continue;
+        }
+        if s.dict
+            .get("Ref")
+            .map(|o| doc.resolve(o))
+            .is_some_and(|o| !matches!(o, Object::Null))
+        {
+            add_at(
+                out,
+                "ua-xobject-ref",
+                "ISO 14289-1 7.20",
+                "Form XObject contains a forbidden /Ref entry (reference XObject)",
+                false,
+                None,
+                Some(*num),
+            );
+        }
+    }
+}
+
 pub(crate) fn check(doc: &Document, root: Option<&Dict>, out: &mut Vec<Finding>, checks: &mut u32) {
     let parent_tree = root.and_then(|r| ParentTree::load(doc, r));
+    let roles = root.map(|r| load_role_map(doc, r)).unwrap_or_default();
     let pages = doc.pages();
-    *checks += 1;
-    check_annotations(doc, &pages, parent_tree.as_ref(), out);
+    *checks += 5;
+    check_annotations(doc, &pages, parent_tree.as_ref(), &roles, out);
     *checks += 2;
     check_fields(doc, parent_tree.as_ref(), out);
     *checks += 1;
     check_embedded_files(doc, out);
+    *checks += 2;
+    check_optional_content(doc, out);
+    *checks += 1;
+    check_security(doc, out);
+    *checks += 2;
+    check_media_clips(doc, out);
+    *checks += 1;
+    check_reference_xobjects(doc, out);
 }

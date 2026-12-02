@@ -9,10 +9,25 @@ use pagetree_pdfobj::object::{Dict, Object};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Default)]
+pub(crate) struct FontUsage {
+    /// Raw byte strings shown with text rendering mode != 3 (visible).
+    pub rendered: BTreeSet<Vec<u8>>,
+    /// Raw byte strings shown with text rendering mode == 3 (invisible).
+    pub invisible: BTreeSet<Vec<u8>>,
+}
+
+impl FontUsage {
+    pub fn all_strings(&self) -> impl Iterator<Item = &Vec<u8>> {
+        self.rendered.iter().chain(self.invisible.iter())
+    }
+}
+
+#[derive(Debug, Default)]
 pub(crate) struct ContentFacts {
     pub pages: Vec<PageFacts>,
     pub forms: Vec<FormFacts>,
     pub used_fonts: BTreeSet<u32>,
+    pub font_usage: BTreeMap<u32, FontUsage>,
 }
 
 #[derive(Debug, Default)]
@@ -47,6 +62,7 @@ struct Walk<'a> {
     artifact_in_tagged: u32,
     tagged_in_artifact: u32,
     used_fonts: BTreeSet<u32>,
+    font_usage: BTreeMap<u32, FontUsage>,
     /// Form XObjects already analyzed in this walk path (cycles).
     form_path: BTreeSet<u32>,
     forms: &'a mut BTreeMap<u32, FormFacts>,
@@ -164,6 +180,46 @@ impl<'a> Walk<'a> {
         }
     }
 
+    fn record_text(&mut self, op: &Op, current_font: Option<u32>, render_mode: i64) {
+        let Some(f) = current_font else {
+            return;
+        };
+        let entry = self.font_usage.entry(f).or_default();
+        let target = if render_mode == 3 {
+            &mut entry.invisible
+        } else {
+            &mut entry.rendered
+        };
+        match op.op.as_slice() {
+            b"Tj" | b"'" => {
+                if let Some(s) = op.args.first().and_then(|o| o.as_string())
+                    && !s.is_empty()
+                {
+                    target.insert(s.to_vec());
+                }
+            }
+            b"\"" => {
+                if let Some(s) = op.args.get(2).and_then(|o| o.as_string())
+                    && !s.is_empty()
+                {
+                    target.insert(s.to_vec());
+                }
+            }
+            b"TJ" => {
+                if let Some(items) = op.args.first().and_then(|o| o.as_array()) {
+                    for it in items {
+                        if let Some(s) = it.as_string()
+                            && !s.is_empty()
+                        {
+                            target.insert(s.to_vec());
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn walk(&mut self, data: &[u8], resources: Option<&Dict>, depth: usize, allow_untagged: bool) {
         if depth > 16 || data.is_empty() {
             return;
@@ -171,13 +227,30 @@ impl<'a> Walk<'a> {
         let ops = content::parse(data);
         let mut stack: Vec<Mark> = Vec::new();
         let mut current_font: Option<u32> = None;
+        let mut render_mode: i64 = 0;
+        let mut gs_stack: Vec<(Option<u32>, i64)> = Vec::new();
         for op in &ops {
             match op.op.as_slice() {
+                b"q" => {
+                    gs_stack.push((current_font, render_mode));
+                }
+                b"Q" => {
+                    if let Some((f, m)) = gs_stack.pop() {
+                        current_font = f;
+                        render_mode = m;
+                    }
+                }
+                b"Tr" => {
+                    if let Some(m) = op.args.first().and_then(|o| int_of(self.doc, o)) {
+                        render_mode = m;
+                    }
+                }
                 b"BDC" | b"BMC" | b"EMC" | b"Tf" => {
                     self.mark(op, resources, &mut stack, &mut current_font);
                 }
                 b"Tj" | b"TJ" | b"'" | b"\"" => {
                     self.item(&stack, current_font, true);
+                    self.record_text(op, current_font, render_mode);
                 }
                 b"BI" => {
                     self.item(&stack, current_font, false);
@@ -335,6 +408,7 @@ pub(crate) fn check(doc: &Document, out: &mut Vec<Finding>, checks: &mut u32) ->
             artifact_in_tagged: 0,
             tagged_in_artifact: 0,
             used_fonts: BTreeSet::new(),
+            font_usage: BTreeMap::new(),
             form_path: BTreeSet::new(),
             forms: &mut forms,
         };
@@ -342,6 +416,7 @@ pub(crate) fn check(doc: &Document, out: &mut Vec<Finding>, checks: &mut u32) ->
         let artifact_in_tagged = walk.artifact_in_tagged;
         let tagged_in_artifact = walk.tagged_in_artifact;
         let used_fonts = std::mem::take(&mut walk.used_fonts);
+        let font_usage = std::mem::take(&mut walk.font_usage);
         let mut mcids = std::mem::take(&mut walk.mcids);
         drop(walk);
         if artifact_in_tagged > 0 {
@@ -369,6 +444,11 @@ pub(crate) fn check(doc: &Document, out: &mut Vec<Finding>, checks: &mut u32) ->
             );
         }
         facts.used_fonts.extend(used_fonts);
+        for (f, u) in font_usage {
+            let entry = facts.font_usage.entry(f).or_default();
+            entry.rendered.extend(u.rendered);
+            entry.invisible.extend(u.invisible);
+        }
         mcids.sort_unstable();
         mcids.dedup();
         facts.pages.push(PageFacts {
