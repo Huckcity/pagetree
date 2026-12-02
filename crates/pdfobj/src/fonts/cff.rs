@@ -263,10 +263,96 @@ pub struct Cff {
     pub privs: Vec<PrivInfo>,
     pub fd_dicts: Vec<DictEntries>,
     pub fdselect: Vec<u8>,
+    /// True when corrupted FDArray Private offsets were recovered by walking
+    /// contiguous `[Private DICT][Local Subrs]` blocks from FD 0.
+    pub repaired_fd_offsets: bool,
+}
+
+/// Strict validation of a CFF Private DICT byte slice (Adobe TechNote #5176, Table 23).
+/// Rejects random charstring/Subrs bytes when a buggy subsetter writes wrong Private offsets.
+fn is_valid_private_dict(d: &[u8]) -> bool {
+    let mut i = 0;
+    let mut n_ops = 0usize;
+    while i < d.len() {
+        let b = d[i];
+        match b {
+            6..=11 | 19..=21 => {
+                if n_ops == 0 {
+                    return false;
+                }
+                n_ops = 0;
+                i += 1;
+            }
+            12 => {
+                let Some(&op2) = d.get(i + 1) else {
+                    return false;
+                };
+                if !(9..=19).contains(&op2) || n_ops == 0 {
+                    return false;
+                }
+                n_ops = 0;
+                i += 2;
+            }
+            28 => {
+                if i + 3 > d.len() {
+                    return false;
+                }
+                n_ops += 1;
+                i += 3;
+            }
+            29 => {
+                if i + 5 > d.len() {
+                    return false;
+                }
+                n_ops += 1;
+                i += 5;
+            }
+            30 => {
+                i += 1;
+                let mut terminated = false;
+                let mut has_digit = false;
+                while i < d.len() {
+                    let x = d[i];
+                    i += 1;
+                    for nib in [x >> 4, x & 0x0f] {
+                        match nib {
+                            0..=9 => has_digit = true,
+                            0xa..=0xc | 0xe => {}
+                            0xf => {
+                                terminated = true;
+                                break;
+                            }
+                            _ => return false, // 0xd is reserved/invalid in CFF BCD
+                        }
+                    }
+                    if terminated {
+                        break;
+                    }
+                }
+                if !terminated || !has_digit {
+                    return false;
+                }
+                n_ops += 1;
+            }
+            32..=246 => {
+                n_ops += 1;
+                i += 1;
+            }
+            247..=254 => {
+                if i + 2 > d.len() {
+                    return false;
+                }
+                n_ops += 1;
+                i += 2;
+            }
+            _ => return false,
+        }
+    }
+    n_ops == 0
 }
 
 fn parse_private(d: &[u8], size: usize, off: usize) -> Option<PrivInfo> {
-    let pd = d.get(off..off + size)?;
+    let pd = d.get(off..off.checked_add(size)?)?;
     let entries = parse_dict(pd);
     let default_w = get(&entries, 20)
         .and_then(|a| a.last())
@@ -278,8 +364,10 @@ fn parse_private(d: &[u8], size: usize, off: usize) -> Option<PrivInfo> {
         .unwrap_or(0.0);
     let mut block_len = size;
     let mut subrs = Vec::new();
-    if let Some(rel) = get_int(&entries, 19) {
-        let at = off + rel as usize;
+    if let Some(rel) = get_int(&entries, 19)
+        && rel >= 0
+    {
+        let at = off.checked_add(rel as usize)?;
         if let Some((items, end)) = parse_index(d, at) {
             block_len = block_len.max(end - off);
             subrs = items;
@@ -289,7 +377,7 @@ fn parse_private(d: &[u8], size: usize, off: usize) -> Option<PrivInfo> {
         default_w,
         nominal_w,
         entries,
-        block: d.get(off..off + block_len)?.to_vec(),
+        block: d.get(off..off.checked_add(block_len)?)?.to_vec(),
         dict_size: size,
         subrs,
     })
@@ -387,15 +475,75 @@ impl Cff {
         let mut privs = Vec::new();
         let mut fd_dicts = Vec::new();
         let mut fdselect = vec![0u8; n];
+        let mut repaired_fd_offsets = false;
         if is_cid {
             let fda = get_int(&top, 0x0C24)? as usize;
             let (fds, _) = parse_index(d, fda)?;
+            let mut declared: Vec<(usize, usize)> = Vec::with_capacity(fds.len());
             for f in &fds {
                 let fdd = parse_dict(f);
                 let pv = get(&fdd, 18)?;
-                let (size, off) = (pv.first()?.f() as usize, pv.get(1)?.f() as usize);
-                privs.push(parse_private(d, size, off)?);
+                let size = usize::try_from(pv.first()?.f() as i64).ok()?;
+                let off = usize::try_from(pv.get(1)?.f() as i64).ok()?;
+                declared.push((size, off));
                 fd_dicts.push(fdd);
+            }
+            let declared_valid = declared.iter().all(|&(size, off)| {
+                off.checked_add(size)
+                    .and_then(|end| d.get(off..end))
+                    .is_some_and(is_valid_private_dict)
+            });
+            if declared_valid {
+                for &(size, off) in &declared {
+                    privs.push(parse_private(d, size, off)?);
+                }
+            } else {
+                // Some CFF subsetters lay out `[Private DICT][Local Subrs]` sequentially per FD
+                // but forget to advance subsequent Private offsets past the preceding Local Subrs
+                // INDEX. Recover the true sequential offsets if every FD validates cleanly.
+                let mut recovered: Option<Vec<PrivInfo>> = None;
+                if let Some(&(_, start_off)) = declared.first() {
+                    let mut cur = start_off;
+                    let mut seq = Vec::with_capacity(declared.len());
+                    let mut ok = true;
+                    for &(size, _) in &declared {
+                        let Some(end) = cur.checked_add(size) else {
+                            ok = false;
+                            break;
+                        };
+                        let Some(pd) = d.get(cur..end) else {
+                            ok = false;
+                            break;
+                        };
+                        if !is_valid_private_dict(pd) {
+                            ok = false;
+                            break;
+                        }
+                        let Some(pi) = parse_private(d, size, cur) else {
+                            ok = false;
+                            break;
+                        };
+                        cur = match cur.checked_add(pi.block.len()) {
+                            Some(next) => next,
+                            None => {
+                                ok = false;
+                                break;
+                            }
+                        };
+                        seq.push(pi);
+                    }
+                    if ok && seq.len() == declared.len() {
+                        recovered = Some(seq);
+                    }
+                }
+                if let Some(seq) = recovered {
+                    privs = seq;
+                    repaired_fd_offsets = true;
+                } else {
+                    for &(size, off) in &declared {
+                        privs.push(parse_private(d, size, off)?);
+                    }
+                }
             }
             let fso = get_int(&top, 0x0C25)? as usize;
             match *d.get(fso)? {
@@ -438,6 +586,7 @@ impl Cff {
             privs,
             fd_dicts,
             fdselect,
+            repaired_fd_offsets,
         })
     }
 
@@ -978,6 +1127,9 @@ impl Cff {
             fdselect.push(fdsel);
         }
         let n = cs.len();
+        if n > u16::MAX as usize {
+            return None;
+        }
         let is_cid = self.is_cid();
         // sections after the fixed part
         let mut charset_bytes = vec![0u8];
@@ -1088,7 +1240,23 @@ impl Cff {
             return None;
         }
         let mut out = Vec::with_capacity(off + tail.len());
-        out.extend_from_slice(&self.header);
+        let mut header = self.header.clone();
+        if header.len() >= 4 {
+            let total = off + tail.len();
+            let need = if total >= 0x0100_0000 {
+                4
+            } else if total >= 0x0001_0000 {
+                3
+            } else if total >= 0x0100 {
+                2
+            } else {
+                1
+            };
+            if header[3] < need {
+                header[3] = need;
+            }
+        }
+        out.extend_from_slice(&header);
         out.extend_from_slice(&names_idx);
         out.extend_from_slice(&top_idx);
         out.extend_from_slice(&strings_idx);
@@ -1211,13 +1379,16 @@ pub(crate) fn fix_cid_cff(
             }
         }
     }
-    if widths.is_empty() && add.is_empty() && !cf.needs_int_widths() {
+    if widths.is_empty() && add.is_empty() && !cf.needs_int_widths() && !cf.repaired_fd_offsets {
         return;
     }
     let Some(newcff) = cf.rebuild(&widths, &add) else {
         ctx.warn("an embedded CID CFF font could not be rebuilt".into());
         return;
     };
+    if cf.repaired_fd_offsets {
+        ctx.fix("repaired corrupted CFF FDArray Private offsets");
+    }
     let mut s = Stream::default();
     if opentype {
         let Some(otf) = rewrap_otf(&raw_otf, &newcff) else {
@@ -1311,4 +1482,166 @@ pub fn rewrap_otf(orig: &[u8], new_cff: &[u8]) -> Option<Vec<u8>> {
     let mut out = super::truetype::assemble(tables);
     out[0..4].copy_from_slice(b"OTTO");
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Build a minimal two-FD CID-keyed CFF (`CIDFontType0C`) where FD 0 has Local Subrs
+    /// and FD 1 uses `defaultWidthX = 1000`, `nominalWidthX = 669`. If `corrupt_fd1_offset` is
+    /// true, FD 1's declared Private offset omits FD 0's Local Subrs length (reproducing the
+    /// subsetter bug seen in `f192c74489cdf84b.pdf`).
+    fn build_two_fd_cid_cff(corrupt_fd1_offset: bool) -> Vec<u8> {
+        let header = vec![1u8, 0, 4, 3];
+        let names = write_index(&[b"TestCJK-Bold".to_vec()]);
+        let strings = write_index(&[b"Adobe".to_vec(), b"Identity".to_vec()]);
+        let gsubrs = write_index(&[]);
+
+        // Charset format 0: GID 1 -> CID 1, GID 2 -> CID 9893
+        let mut charset = vec![0u8];
+        charset.extend_from_slice(&1u16.to_be_bytes());
+        charset.extend_from_slice(&9893u16.to_be_bytes());
+
+        // CharStrings: GID 0 (.notdef), GID 1 (width = 669 + (-442) = 227), GID 2 (default 1000)
+        let mut cs1 = Vec::new();
+        enc_cs_num(&mut cs1, -442.0);
+        cs1.push(14);
+        let charstrings = write_index(&[vec![14], cs1, vec![14]]);
+
+        // FDSelect format 0: GID 0 -> FD 0, GID 1 -> FD 1, GID 2 -> FD 0
+        let fdselect = vec![0u8, 0, 1, 0];
+
+        // FD 0 Private DICT: defaultWidthX=1000, Subrs at rel offset = dict_size
+        let mut priv0_entries = vec![
+            (20u16, vec![Operand::Int(1000)]),
+            (19u16, vec![Operand::Int(0)]),
+        ];
+        let p0_size = write_dict(&priv0_entries, &[19]).len();
+        priv0_entries[1].1 = vec![Operand::Int(p0_size as i32)];
+        let priv0_dict = write_dict(&priv0_entries, &[19]);
+        // Local Subrs INDEX for FD 0 (with bytes that are invalid as a Private DICT: starts with 0x00, 0x02)
+        let subr0 = vec![247u8, 10, 21, 14];
+        let subr1 = vec![251u8, 20, 22, 14];
+        let priv0_subrs = write_index(&[subr0, subr1]);
+
+        // FD 1 Private DICT: defaultWidthX=626, nominalWidthX=669
+        let priv1_entries = vec![
+            (20u16, vec![Operand::Int(626)]),
+            (21u16, vec![Operand::Int(669)]),
+        ];
+        let priv1_dict = write_dict(&priv1_entries, &[]);
+
+        let top_fixed = [15u16, 17, 0x0C24, 0x0C25];
+        let mut top = vec![
+            (
+                0x0C1Eu16,
+                vec![Operand::Int(391), Operand::Int(392), Operand::Int(0)],
+            ),
+            (0x0C22u16, vec![Operand::Int(65535)]),
+            (15u16, vec![Operand::Int(0)]),
+            (17u16, vec![Operand::Int(0)]),
+            (0x0C24u16, vec![Operand::Int(0)]),
+            (0x0C25u16, vec![Operand::Int(0)]),
+        ];
+        let top_len = write_index(&[write_dict(&top, &top_fixed)]).len();
+        let fixed_len = header.len() + names.len() + top_len + strings.len() + gsubrs.len();
+        let charset_off = fixed_len;
+        let cs_off = charset_off + charset.len();
+        let fdselect_off = cs_off + charstrings.len();
+        let fda_off = fdselect_off + fdselect.len();
+
+        let dummy_fds = write_index(&[
+            write_dict(&vec![(18, vec![Operand::Int(0), Operand::Int(0)])], &[18]),
+            write_dict(&vec![(18, vec![Operand::Int(0), Operand::Int(0)])], &[18]),
+        ]);
+        let priv0_off = fda_off + dummy_fds.len();
+        let priv1_actual_off = priv0_off + priv0_dict.len() + priv0_subrs.len();
+        let priv1_declared_off = if corrupt_fd1_offset {
+            priv0_off + priv0_dict.len() // buggy subsetter omitted priv0_subrs.len()!
+        } else {
+            priv1_actual_off
+        };
+
+        let fds = write_index(&[
+            write_dict(
+                &vec![(
+                    18,
+                    vec![
+                        Operand::Int(priv0_dict.len() as i32),
+                        Operand::Int(priv0_off as i32),
+                    ],
+                )],
+                &[18],
+            ),
+            write_dict(
+                &vec![(
+                    18,
+                    vec![
+                        Operand::Int(priv1_dict.len() as i32),
+                        Operand::Int(priv1_declared_off as i32),
+                    ],
+                )],
+                &[18],
+            ),
+        ]);
+        assert_eq!(fds.len(), dummy_fds.len());
+
+        top[2].1 = vec![Operand::Int(charset_off as i32)];
+        top[3].1 = vec![Operand::Int(cs_off as i32)];
+        top[4].1 = vec![Operand::Int(fda_off as i32)];
+        top[5].1 = vec![Operand::Int(fdselect_off as i32)];
+        let top_idx = write_index(&[write_dict(&top, &top_fixed)]);
+        assert_eq!(top_idx.len(), top_len);
+
+        let mut out = Vec::new();
+        out.extend_from_slice(&header);
+        out.extend_from_slice(&names);
+        out.extend_from_slice(&top_idx);
+        out.extend_from_slice(&strings);
+        out.extend_from_slice(&gsubrs);
+        out.extend_from_slice(&charset);
+        out.extend_from_slice(&charstrings);
+        out.extend_from_slice(&fdselect);
+        out.extend_from_slice(&fds);
+        out.extend_from_slice(&priv0_dict);
+        out.extend_from_slice(&priv0_subrs);
+        out.extend_from_slice(&priv1_dict);
+        out
+    }
+
+    #[test]
+    fn valid_cid_cff_parses_cleanly_without_repair() {
+        let data = build_two_fd_cid_cff(false);
+        let cf = Cff::parse(&data).expect("valid CID CFF must parse");
+        assert!(cf.is_cid());
+        assert!(!cf.repaired_fd_offsets);
+        assert_eq!(cf.privs.len(), 2);
+        assert_eq!(cf.privs[0].subrs.len(), 2);
+        assert_eq!(cf.width(1), Some(227.0));
+        assert_eq!(cf.width(2), Some(1000.0));
+    }
+
+    #[test]
+    fn corrupted_fd_private_offsets_are_recovered_and_rebuilt() {
+        let broken = build_two_fd_cid_cff(true);
+        let cf = Cff::parse(&broken).expect("corrupted FD offsets must recover");
+        assert!(cf.repaired_fd_offsets);
+        assert_eq!(cf.privs.len(), 2);
+        assert_eq!(cf.privs[0].subrs.len(), 2);
+        assert_eq!(cf.width(1), Some(227.0));
+        assert_eq!(cf.width(2), Some(1000.0));
+
+        let rebuilt = cf
+            .rebuild(&BTreeMap::new(), &[])
+            .expect("rebuilt CFF must succeed");
+        let reparsed = Cff::parse(&rebuilt).expect("rebuilt CFF must reparse cleanly");
+        assert!(
+            !reparsed.repaired_fd_offsets,
+            "rebuilt CFF must have valid non-overlapping FD offsets"
+        );
+        assert_eq!(reparsed.privs[0].subrs.len(), 2);
+        assert_eq!(reparsed.width(1), Some(227.0));
+        assert_eq!(reparsed.width(2), Some(1000.0));
+    }
 }
