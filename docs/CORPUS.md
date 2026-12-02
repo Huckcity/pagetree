@@ -5,7 +5,7 @@ Two real sets are kept apart, and neither is mixed with the validator's fixtures
 
 | Set | Admission | What it measures |
 |---|---|---|
-| `bench/corpus/real-ua1/` | passes `veraPDF -f ua1` **as published** | rebuild fidelity on formally conformant real documents |
+| `bench/corpus/real-ua1/` | passes `veraPDF -f ua1` **as published** (74 documents) | rebuild fidelity on formally conformant real documents |
 | `bench/corpus/real-tagged/` | real publication with a structure tree, ParentTree, ≥2 pages, ≥6 text leaves; formal UA-1 may fail | rebuild fidelity where the publisher's tags are the truth |
 | `bench/corpus/sample/ua1/` | veraPDF conformance fixtures (atomic test files) | validator regression only — **never reported as a real-document rate** |
 
@@ -15,8 +15,8 @@ separate row.
 
 ## Measured reality (2026-12-02)
 
-The strict set is empty because a scan of real PDFs from major public-sector and academic
-publishers produced **zero documents that pass veraPDF PDF/UA-1 as published**:
+A first scan of major public-sector and academic publishers produced **zero documents that pass
+veraPDF PDF/UA-1 as published**:
 
 | Source | Validated | Passed UA-1 |
 |---|---:|---:|
@@ -30,10 +30,14 @@ without touching tags) did not rescue the sample: those files fail structural ch
 matches independent measurements (Palanisi Labs: 4 of 84 real documents pass; a public-sector
 scan of 1,212 PDFs found the same).
 
-Consequence: a 200-document **pass-first** corpus does not exist on the public web at that
-scale. The 200-document target is met by `real-tagged` (**205 documents**), whose publisher tags
-are the ground truth; the strict set is reported separately and is honestly zero. No fixture is
-moved into either real set to make a number.
+A broader crawl of the California judicial branch changed the picture: of **205 real
+multi-page documents** admitted by tag sanity, **74 pass veraPDF UA-1 as published** and 131 do
+not. Those 74 are copied into `real-ua1` (strict) and remain in `real-tagged`; the two rows in
+the scoreboard measure different admission rules.
+
+So the 200-document target is met by `real-tagged` (**205 documents**), with 74 also strict
+passes. No fixture is moved into either real set to make a number, and no document is
+remediated before admission.
 
 ## What is in `real-tagged`
 
