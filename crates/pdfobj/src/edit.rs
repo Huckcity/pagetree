@@ -9,6 +9,7 @@ use crate::filters;
 use crate::object::{Dict, ObjNum, Object, Stream};
 use crate::text::decode_text_string;
 use pagetree_core::ir::{Mcid, Role, StructChild, StructNode, StructureTree};
+use std::collections::HashMap;
 use std::fmt;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -360,15 +361,41 @@ fn role_name(role: &Role) -> Vec<u8> {
     role.name().as_bytes().to_vec()
 }
 
+/// `/A` attribute dictionary for a table cell: `/O /Table`, plus `/Scope` or `/Headers`.
+fn table_attributes(scope: Option<&[u8]>, headers: &[ObjNum]) -> Dict {
+    let mut a = Dict::new();
+    a.set("O", Object::Name(b"Table".to_vec()));
+    if let Some(scope) = scope {
+        a.set("Scope", Object::Name(scope.to_vec()));
+    }
+    if !headers.is_empty() {
+        a.set(
+            "Headers",
+            Object::Array(headers.iter().map(|n| Object::Ref(*n)).collect()),
+        );
+    }
+    a
+}
+
 struct TreeWriter<'a> {
     doc: &'a mut Document,
     /// page -> MCID -> struct element object number.
     parents: Vec<Vec<ObjNum>>,
     page_of_elem: Vec<(ObjNum, u32)>,
+    /// Table element -> TH object numbers per column (in header-row order).
+    table_headers: HashMap<ObjNum, Vec<Vec<ObjNum>>>,
+    /// TD cells waiting for their table's header cells: (cell, table, column).
+    table_cells: Vec<(ObjNum, ObjNum, usize)>,
 }
 
 impl TreeWriter<'_> {
-    fn elem(&mut self, node: &StructNode, parent: ObjNum, page: u32) -> ObjNum {
+    fn elem(
+        &mut self,
+        node: &StructNode,
+        parent: ObjNum,
+        page: u32,
+        table: Option<ObjNum>,
+    ) -> ObjNum {
         let mut d = Dict::new();
         d.set("Type", Object::Name(b"StructElem".to_vec()));
         d.set("S", Object::Name(role_name(&node.role)));
@@ -382,14 +409,41 @@ impl TreeWriter<'_> {
         if let Some(lang) = &node.lang {
             d.set("Lang", Object::String(lang.as_bytes().to_vec()));
         }
+        // A header cell in a table declares itself a column header; body cells are resolved to
+        // these object numbers after the whole tree is written.
+        if node.role == Role::Th && table.is_some() {
+            d.set("A", Object::Dict(table_attributes(Some(b"Column"), &[])));
+        }
         let this = self.doc.add(Object::Dict(d));
         self.page_of_elem.push((this, page));
+        let table = if node.role == Role::Table {
+            self.table_headers.insert(this, Vec::new());
+            Some(this)
+        } else {
+            table
+        };
         let mut kids: Vec<Object> = Vec::new();
+        let mut column = 0usize;
         for child in &node.children {
             match child {
                 StructChild::Node(n) => {
-                    let r = self.elem(n, this, page);
+                    let r = self.elem(n, this, page, table);
                     kids.push(Object::Ref(r));
+                    if node.role == Role::Tr
+                        && let Some(table) = table
+                    {
+                        if n.role == Role::Th {
+                            let columns = self.table_headers.entry(table).or_default();
+                            if columns.len() <= column {
+                                columns.resize(column + 1, Vec::new());
+                            }
+                            columns[column].push(r);
+                            column += 1;
+                        } else if n.role == Role::Td {
+                            self.table_cells.push((r, table, column));
+                            column += 1;
+                        }
+                    }
                 }
                 StructChild::Mcid(m) => {
                     kids.push(Object::Int(i64::from(*m)));
@@ -415,6 +469,24 @@ impl TreeWriter<'_> {
             }
         }
         this
+    }
+
+    /// Give every body cell a `/Headers` array referencing the header cells of its column.
+    fn attach_table_headers(&mut self) {
+        for (cell, table, column) in std::mem::take(&mut self.table_cells) {
+            let headers = self
+                .table_headers
+                .get(&table)
+                .and_then(|columns| columns.get(column))
+                .cloned()
+                .unwrap_or_default();
+            if headers.is_empty() {
+                continue;
+            }
+            if let Some(d) = self.doc.get_mut(cell).and_then(|o| o.as_dict_mut()) {
+                d.set("A", Object::Dict(table_attributes(None, &headers)));
+            }
+        }
     }
 }
 
@@ -505,6 +577,8 @@ pub fn build_structure_tree(
         doc,
         parents,
         page_of_elem: Vec::new(),
+        table_headers: HashMap::new(),
+        table_cells: Vec::new(),
     };
     // One top-level element per page keeps the ParentTree unambiguous.
     let mut top: Vec<ObjNum> = Vec::new();
@@ -513,8 +587,9 @@ pub fn build_structure_tree(
             Some(StructChild::Node(n)) => n.clone(),
             _ => StructNode::new(page as u32, Role::Sect),
         };
-        top.push(tw.elem(&page_node, root_num, page as u32));
+        top.push(tw.elem(&page_node, root_num, page as u32, None));
     }
+    tw.attach_table_headers();
     let parent_arrays: Vec<Object> = (0..pages.len())
         .map(|page| {
             let kids = tw
@@ -662,6 +737,42 @@ pub(crate) fn test_heading_tree() -> StructureTree {
     let mut heading = StructNode::new(1, Role::H1);
     heading.children.push(StructChild::Mcid(0));
     root.children.push(StructChild::Node(heading));
+    StructureTree { root }
+}
+
+/// A two-column table: one header row of TH cells and one body row of TD cells. Test-only.
+#[cfg(test)]
+pub(crate) fn test_table_tree() -> StructureTree {
+    fn cell(id: u32, role: Role, mcid: Mcid) -> StructNode {
+        let mut n = StructNode::new(id, role);
+        n.children.push(StructChild::Mcid(mcid));
+        n
+    }
+    let mut root = StructNode::new(0, Role::Document);
+    let mut sect = StructNode::new(1, Role::Sect);
+    let mut table = StructNode::new(2, Role::Table);
+    let mut thead = StructNode::new(3, Role::THead);
+    let mut head_row = StructNode::new(4, Role::Tr);
+    head_row
+        .children
+        .push(StructChild::Node(cell(5, Role::Th, 0)));
+    head_row
+        .children
+        .push(StructChild::Node(cell(6, Role::Th, 1)));
+    thead.children.push(StructChild::Node(head_row));
+    let mut tbody = StructNode::new(7, Role::TBody);
+    let mut body_row = StructNode::new(8, Role::Tr);
+    body_row
+        .children
+        .push(StructChild::Node(cell(9, Role::Td, 2)));
+    body_row
+        .children
+        .push(StructChild::Node(cell(10, Role::Td, 3)));
+    tbody.children.push(StructChild::Node(body_row));
+    table.children.push(StructChild::Node(thead));
+    table.children.push(StructChild::Node(tbody));
+    sect.children.push(StructChild::Node(table));
+    root.children.push(StructChild::Node(sect));
     StructureTree { root }
 }
 
@@ -821,5 +932,57 @@ mod tests {
             Some(b"en".as_slice())
         );
         assert!(normalize_lang(" pt_BR ").is_some_and(|t| t == "pt-BR"));
+    }
+
+    /// Kid object numbers of a structure element, whether `/K` is one kid or an array.
+    fn kid_refs(doc: &Document, elem: ObjNum) -> Vec<ObjNum> {
+        let Some(d) = doc.get(elem).and_then(|o| o.as_dict()) else {
+            return Vec::new();
+        };
+        match d.get("K") {
+            Some(Object::Array(items)) => items.iter().filter_map(|o| o.as_ref()).collect(),
+            Some(o) => o.as_ref().into_iter().collect(),
+            None => Vec::new(),
+        }
+    }
+
+    #[test]
+    fn table_cells_get_scope_and_headers_attributes() {
+        let mut doc = test_doc_with_content(b"BT /F1 12 Tf 72 700 Td (Hi) Tj ET");
+        build_structure_tree(&mut doc, &test_table_tree(), &[4]).unwrap();
+
+        let root_ref = doc
+            .catalog()
+            .get("StructTreeRoot")
+            .and_then(|o| o.as_ref())
+            .unwrap();
+        let sect_ref = kid_refs(&doc, root_ref)[0];
+        let table_ref = kid_refs(&doc, sect_ref)[0];
+        let parts = kid_refs(&doc, table_ref);
+        assert_eq!(parts.len(), 2);
+        let th_refs = kid_refs(&doc, kid_refs(&doc, parts[0])[0]);
+        assert_eq!(th_refs.len(), 2);
+        for th_ref in &th_refs {
+            let th = doc.get(*th_ref).and_then(|o| o.as_dict()).unwrap();
+            let attr = th.get("A").and_then(|o| o.as_dict()).unwrap();
+            assert_eq!(attr.name("O"), Some(b"Table".as_slice()));
+            assert_eq!(attr.name("Scope"), Some(b"Column".as_slice()));
+        }
+
+        let td_refs = kid_refs(&doc, kid_refs(&doc, parts[1])[0]);
+        assert_eq!(td_refs.len(), 2);
+        for (i, td_ref) in td_refs.iter().enumerate() {
+            let td = doc.get(*td_ref).and_then(|o| o.as_dict()).unwrap();
+            let attr = td.get("A").and_then(|o| o.as_dict()).unwrap();
+            assert_eq!(attr.name("O"), Some(b"Table".as_slice()));
+            let headers: Vec<ObjNum> = attr
+                .get("Headers")
+                .and_then(|o| o.as_array())
+                .unwrap()
+                .iter()
+                .filter_map(|o| o.as_ref())
+                .collect();
+            assert_eq!(headers, vec![th_refs[i]]);
+        }
     }
 }
