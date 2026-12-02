@@ -1,0 +1,19 @@
+[package]
+name = "pagetree-bench"
+description = "Benchmark tools: strip, ground truth, compare (not shipped)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[[bin]]
+name = "pagetree-bench"
+path = "src/main.rs"
+
+[dependencies]
+pagetree-core = { path = "../core" }
+pagetree-pdfobj = { path = "../pdfobj" }
+pagetree-pdftext = { path = "../pdftext" }
+serde_json = "1"

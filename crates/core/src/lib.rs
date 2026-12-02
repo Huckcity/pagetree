@@ -18,4 +18,4 @@ pub use ir::*;
 pub use report::*;
 
 /// Bumped whenever a type in this crate changes shape. The scoreboard records it.
-pub const CONTRACT_VERSION: u32 = 1;
+pub const CONTRACT_VERSION: u32 = 2;

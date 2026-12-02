@@ -19,6 +19,8 @@ which is how the product gets found.
 Pricing rationale: PDFix Pro is €350/user/yr (≈£300) and gates batch to €1,000/user/yr;
 Accessful charges €2.00–2.50/page. Pagetree undercuts the specialist seat price and removes the
 per-page meter: **Pro £249/seat/yr, Team £890 (5 seats), Site £2,490, API £0.01/page**.
+Pro sits ~17% under PDFix Pro (€350 ≈ £300) and Team is £178/seat — the first draft (£199/£790)
+was raised because it left no margin for the batch tier PDFix charges €1,000/user/yr for.
 
 Sourcing note: every price and volume below is from the URL printed beside it, read on
 2026-12-02. No price is estimated. Where a vendor does not publish a price, it says "quoted".
@@ -219,7 +221,7 @@ Checked against the memory index **after** the pick was stated.
 |---|---|---|
 | **crossfoot** — XBRL platform, crossfoot.dev | Financial-reporting XBRL; different format, buyer and engine | Not a duplicate. **Name rejected**: "Crossfoot" is taken; Pagetree is new. |
 | **xmloom** — Rust XSLT 3.0/XPath 3.1/Schematron engine | The engine that would have been 30% of an e-invoicing pick | Not used. Pagetree has no XPath/Schematron component. This is why e-invoicing was dropped. |
-| **aspic** — PDF→PDF/A converter, aspic.dev | Shares only the PDF object layer and veraPDF as a validator; aspic produces archival conformance, not structure/reading order/forms | Adjacent, not duplicate. No code reuse; PDF I/O is ~10% of this build. Different buyer (archives vs accessibility teams). |
+| **aspic** — PDF→PDF/A converter, aspic.dev | Shares only the PDF object layer and veraPDF as a validator; aspic produces archival conformance, not structure/reading order/forms | Adjacent, not duplicate. **Vendored** object/text layer (§5.1); structure editing, layout and structure synthesis are new (~6% reused). Different buyer (archives vs accessibility teams). |
 | **readxps** — XPS/OXPS viewer, readxps.com | Viewer, not remediation | Not a duplicate. |
 | **plumbset** — BIM/IFC checking | Different domain | Not a duplicate. |
 | **tallyrows** — bank statement converter | Different domain | Not a duplicate. |

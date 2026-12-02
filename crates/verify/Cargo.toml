@@ -1,0 +1,13 @@
+[package]
+name = "pagetree-verify"
+description = "Native PDF/UA-1 and PDF/UA-2 rule engine and report"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+pagetree-core = { path = "../core" }
+pagetree-pdfobj = { path = "../pdfobj" }

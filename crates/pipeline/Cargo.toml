@@ -1,0 +1,17 @@
+[package]
+name = "pagetree-pipeline"
+description = "End-to-end check and repair pipeline"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+pagetree-core = { path = "../core" }
+pagetree-pdfobj = { path = "../pdfobj" }
+pagetree-pdftext = { path = "../pdftext" }
+pagetree-layout = { path = "../layout" }
+pagetree-structgen = { path = "../structgen" }
+pagetree-verify = { path = "../verify" }

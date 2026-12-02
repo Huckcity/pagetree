@@ -1,0 +1,311 @@
+#!/usr/bin/env python3
+"""Pagetree scoreboard.
+
+Runs every judge on a sample, appends a run to docs/SCOREBOARD.md and prints the table.
+Fast by default; `--full` uses every PDF/UA-1 pass file in the corpus.
+"""
+import argparse
+import datetime as dt
+import json
+import os
+import random
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+CORPUS = os.path.join(ROOT, "bench", "corpus")
+TOOLS = os.path.join(ROOT, "bench", "tools")
+
+
+def bin_path(name: str) -> str:
+    for rel in (f"target/release/{name}", f"target/debug/{name}"):
+        p = os.path.join(ROOT, rel)
+        if os.path.isfile(p):
+            return p
+    raise SystemExit(f"{name} not built; run cargo build --release")
+
+
+def judge_python() -> str:
+    venv = os.path.join(TOOLS, "venv", "bin", "python")
+    return venv if os.path.exists(venv) else sys.executable
+
+
+def judge(script: str, *args: str, timeout: int = 300) -> dict:
+    p = subprocess.run(
+        [judge_python(), os.path.join(ROOT, "bench", "judge", script), *args],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+    try:
+        return json.loads(p.stdout.strip().splitlines()[-1])
+    except Exception:
+        return {"error": (p.stdout + p.stderr).strip()[-300:]}
+
+
+def verapdf(path: str) -> str:
+    p = subprocess.run(
+        [os.path.join(TOOLS, "verapdf", "verapdf"), "-f", "ua1", "--format", "text", path],
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    lines = (p.stdout + p.stderr).strip().splitlines()
+    if lines and lines[-1].startswith("PASS"):
+        return "PASS"
+    if lines and lines[-1].startswith("FAIL"):
+        return "FAIL"
+    return "ERROR"
+
+
+def contract_version() -> int:
+    try:
+        src = open(os.path.join(ROOT, "crates", "core", "src", "lib.rs")).read()
+        m = re.search(r"CONTRACT_VERSION: u32 = (\d+);", src)
+        return int(m.group(1)) if m else 0
+    except Exception:
+        return 0
+
+
+def git_commit() -> str:
+    try:
+        return subprocess.run(
+            ["git", "-C", ROOT, "rev-parse", "--short", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        ).stdout.strip()
+    except Exception:
+        return "unknown"
+
+
+def checker_agreement(pass_files: list[str], fail_files: list[str]) -> tuple[int, int, float]:
+    agree = 0
+    total = 0
+    for f, expected in [(f, "PASS") for f in pass_files] + [(f, "FAIL") for f in fail_files]:
+        p = subprocess.run(
+            [bin_path("pagetree"), "check", f],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        ours = "PASS" if p.returncode == 0 else "FAIL"
+        total += 1
+        if ours == expected:
+            agree += 1
+    return agree, total, (agree / total * 100.0 if total else 0.0)
+
+
+def mean(xs: list[float]) -> float:
+    return sum(xs) / len(xs) if xs else 0.0
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--full", action="store_true", help="use the whole PDF/UA-1 pass corpus")
+    ap.add_argument("--sample", type=int, default=6)
+    ap.add_argument("--no-write", action="store_true")
+    args = ap.parse_args()
+
+    ua1 = os.path.join(CORPUS, "veraPDF-corpus", "PDF_UA-1")
+    if not os.path.isdir(ua1):
+        raise SystemExit("corpus missing; run bench/fetch-corpus.sh")
+    pass_all = sorted(
+        os.path.join(dp, f)
+        for dp, _, fs in os.walk(ua1)
+        for f in fs
+        if "-pass-" in f and f.lower().endswith(".pdf")
+    )
+    fail_all = sorted(
+        os.path.join(dp, f)
+        for dp, _, fs in os.walk(ua1)
+        for f in fs
+        if "-fail-" in f and f.lower().endswith(".pdf")
+    )
+    sample = pass_all if args.full else pass_all[: args.sample]
+    synth = sorted(
+        os.path.join(CORPUS, "synthetic", "pdf", f)
+        for f in os.listdir(os.path.join(CORPUS, "synthetic", "pdf"))
+        if f.endswith(".pdf")
+    ) if os.path.isdir(os.path.join(CORPUS, "synthetic", "pdf")) else []
+    docs = sample + synth[: max(0, args.sample // 2)]
+
+    fixed_pass = 0
+    ssims: list[float] = []
+    ssim_mins: list[float] = []
+    text_ratios: list[float] = []
+    integrity_ok = 0
+    integrity_total = 0
+    struct_f1: list[float] = []
+    struct_tau: list[float] = []
+    struct_exact = 0
+    struct_n = 0
+    syn_f1: list[float] = []
+    syn_tau: list[float] = []
+    syn_exact = 0
+    syn_n = 0
+    per_doc = []
+
+    tmp = tempfile.mkdtemp(prefix="pagetree-score-")
+    try:
+        for i, doc in enumerate(docs):
+            out = os.path.join(tmp, f"out{i}.pdf")
+            p = subprocess.run(
+                [bin_path("pagetree"), "fix", doc, "-o", out],
+                capture_output=True,
+                text=True,
+                timeout=300,
+            )
+            row = {"doc": os.path.basename(doc), "fix_ok": p.returncode == 0, "before": verapdf(doc)}
+            if p.returncode != 0:
+                row["error"] = (p.stdout + p.stderr).strip()[-300:]
+                per_doc.append(row)
+                continue
+            row["after"] = verapdf(out)
+            if row["after"] == "PASS":
+                fixed_pass += 1
+            r = judge("render.py", doc, out)
+            if "error" not in r:
+                ssims.append(r["mean"])
+                ssim_mins.append(r["min"])
+                row["ssim"] = r["mean"]
+            t = judge("text.py", doc, out)
+            if "error" not in t:
+                text_ratios.append(t["ratio"])
+                row["text"] = t["ratio"]
+            integ = judge("integrity.py", out)
+            integrity_total += 1
+            if integ.get("ok"):
+                integrity_ok += 1
+            row["integrity"] = integ.get("ok", False)
+            syn_dir = os.path.join(CORPUS, "synthetic", "pdf")
+            if doc.startswith(syn_dir + os.sep):
+                html = os.path.join(
+                    CORPUS, "synthetic", "src", os.path.basename(doc).replace(".pdf", ".html")
+                )
+                j5 = judge("synthetic.py", html, out)
+                if "error" not in j5:
+                    syn_f1.append(j5["role_f1"])
+                    syn_tau.append(j5["order_tau"])
+                    syn_n += 1
+                    if j5["exact"]:
+                        syn_exact += 1
+                    row["synthetic"] = j5
+            if row["before"] == "PASS":
+                s = judge("structure.py", doc, timeout=600)
+                if not s.get("skipped"):
+                    struct_f1.append(s.get("role_acc", 0.0))
+                    struct_tau.append(s.get("order_tau", 0.0))
+                    struct_n += 1
+                    if s.get("exact"):
+                        struct_exact += 1
+                    row["structure"] = s
+            per_doc.append(row)
+            print(
+                f"[{i+1}/{len(docs)}] {row['doc']}: before={row['before']} after={row.get('after')} "
+                f"ssim={row.get('ssim')} text={row.get('text')} struct={row.get('structure', {}).get('role_acc')}",
+                flush=True,
+            )
+
+        # Checker agreement: a fixed sample of pass and fail files.
+        rng = random.Random(7)
+        cf = rng.sample(fail_all, min(6, len(fail_all))) if fail_all else []
+        cp = rng.sample(pass_all, min(6, len(pass_all))) if pass_all else []
+        agree, total, agreement = checker_agreement(cp, cf)
+
+        commit = git_commit()
+        now = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+        j1_fixed = 100.0 * fixed_pass / len(docs) if docs else 0.0
+        j3 = mean(ssims)
+        j3min = min(ssim_mins) if ssim_mins else 0.0
+        j4 = 100.0 * mean(text_ratios)
+        j6 = 100.0 * integrity_ok / integrity_total if integrity_total else 0.0
+        j8 = 100.0 * mean(struct_f1)
+        j8tau = mean(struct_tau)
+        j8exact = 100.0 * struct_exact / struct_n if struct_n else 0.0
+        j5 = 100.0 * mean(syn_f1)
+        j5tau = mean(syn_tau)
+        j5exact = 100.0 * syn_exact / syn_n if syn_n else 0.0
+        e2e = 100.0 * fixed_pass / len(docs) if docs else 0.0
+
+        rows = [
+            ("C7 verify", "J1 checker agreement", f"{agreement:.1f}% ({agree}/{total})", "≥99.5%", agreement >= 99.5),
+            ("C2 pdftext", "J4 text fidelity", f"{j4:.2f}%", "≥99.9%", j4 >= 99.9),
+            ("C1 pdfobj", "J6 structural integrity", f"{j6:.0f}% ({integrity_ok}/{integrity_total})", "100%", j6 >= 100.0),
+            ("C4 structgen", "J1 fixed docs pass veraPDF", f"{j1_fixed:.1f}% ({fixed_pass}/{len(docs)})", "M1 gate", j1_fixed >= 100.0),
+            ("C4 structgen", "J8 role accuracy (strip & rebuild)", f"{j8:.1f}% over {struct_n} docs", "≥80%", j8 >= 80.0),
+            ("C4 structgen", "J8 reading-order tau", f"{j8tau:.3f}", "≥0.95", j8tau >= 0.95),
+            ("C4 structgen", "J8 exact structure", f"{j8exact:.0f}%", "≥80%", j8exact >= 80.0),
+            ("C3 layout", "J5 role F1 (HTML source truth)", f"{j5:.1f}% over {syn_n} docs", "≥85% (M2)", j5 >= 85.0),
+            ("C3 layout", "J5 exact structure", f"{j5exact:.0f}%", "≥85% (M2)", j5exact >= 85.0),
+            ("C1/C8", "J3 render SSIM mean / min", f"{j3:.6f} / {j3min:.6f}", "≥0.999 / ≥0.995", j3 >= 0.999 and j3min >= 0.995),
+            ("C8 pipeline", "J7 end-to-end", f"{e2e:.1f}% ({fixed_pass}/{len(docs)})", "M1 gate", e2e >= 100.0),
+        ]
+
+        table = ["| Component | Judge | Result | Target | Status |", "|---|---|---|---|---|"]
+        for name, judge_name, result, target, ok in rows:
+            table.append(f"| {name} | {judge_name} | {result} | {target} | {'PASS' if ok else 'FAIL'} |")
+
+        body = [
+            f"## Run {now} — commit `{commit}`",
+            "",
+            f"Contract v{contract_version()}; veraPDF 1.30.4; docs={len(docs)}; "
+            f"strip-and-rebuild docs={struct_n}; checker sample={total}",
+            "",
+            *table,
+            "",
+            "Per document:",
+            "",
+            "| Document | Before | After | SSIM | Text | Integrity | Role acc | Tau | Exact |",
+            "|---|---|---|---|---|---|---|---|---|",
+        ]
+        for r in per_doc:
+            s = r.get("structure", {})
+            body.append(
+                f"| {r['doc']} | {r.get('before')} | {r.get('after','-')} | "
+                f"{r.get('ssim','-')} | {r.get('text','-')} | {r.get('integrity','-')} | "
+                f"{s.get('role_acc','-')} | {s.get('order_tau','-')} | {s.get('exact','-')} |"
+            )
+        body.append("")
+
+        hist = [
+            f"| {now} | {commit} | {len(docs)} | {j1_fixed:.0f}% | {j3:.4f} | {j4:.1f}% | "
+            f"{j8:.1f}% | {j5:.1f}% | {j6:.0f}% | {agreement:.0f}% |",
+        ]
+
+        path = os.path.join(ROOT, "docs", "SCOREBOARD.md")
+        if not args.no_write:
+            header = """# Scoreboard
+
+Every row is produced by `bench/scoreboard` on this machine. Numbers in the README, the product
+page and the charter's release notes must come from a run of the released build, not from an
+agent's report. Targets are the M1–M4 gates in `docs/CHARTER.md`.
+
+| Run | Commit | Docs | J1 fixed pass | J3 SSIM | J4 text | J8 role F1 | J5 role F1 | J6 integrity | Checker agree |
+|---|---|---|---|---|---|---|---|---|
+"""
+            existing = ""
+            if os.path.exists(path):
+                existing = open(path).read()
+                marker = "## Run "
+                if marker in existing:
+                    existing = existing[existing.index(marker):]
+            with open(path, "w") as f:
+                f.write(header)
+                f.write("\n".join(hist))
+                f.write("\n\n")
+                f.write("\n".join(body))
+                f.write("\n")
+                if existing:
+                    f.write(existing)
+        print("\n".join(table))
+        print(f"\nwrote {path}" if not args.no_write else "")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,13 @@
+[package]
+name = "pagetree-pdftext"
+description = "Text extraction with positions, fonts and Unicode mapping"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+pagetree-core = { path = "../core" }
+pagetree-pdfobj = { path = "../pdfobj" }
