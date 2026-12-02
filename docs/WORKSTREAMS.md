@@ -59,4 +59,11 @@ and records the change in this file's log.
 - Corpus: `real-tagged` 205 real California judicial-branch documents (multi-page forms,
   benchbook material, reports). See `docs/CORPUS.md`; strict UA-1 set is empty and stays a
   separate row.
-- In flight: WS1b run coalescing (`wave1b-ws1`), WS5 verify rule expansion (`wave1-ws4`).
+- WS1b merged (`f6f2ca0`, `a3e3fef`): one MCID per coalesced run; a real 8,690-op page
+  becomes 1,383 runs and whole lines are single MCIDs.
+- WS5 merged (`3ddb3c5`): PDF/UA-1 rule expansion — 40/40 on the fixed 40-file sample,
+  254/297 (85.5%) on the whole PDF/UA-1 corpus, 0 false rejects.
+- WS2b merged (`6652d8c`): prose-table rejection and per-column paragraph merge; the 8-page
+  real document drops from 489 rebuilt leaves to 62, role accuracy 0.74, order tau 0.99,
+  rebuilt file passes veraPDF.
+- Final wave scoreboard: see `docs/SCOREBOARD.md`.
