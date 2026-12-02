@@ -80,6 +80,10 @@ fn artifact_mcids(analyses: &[PageAnalysis]) -> Vec<HashSet<Mcid>> {
                     if line_center_in_table(analysis, line) {
                         continue;
                     }
+                    // Never discard a page's main heading as a running header/footer.
+                    if matches!(block.kind, BlockKind::Heading { .. }) {
+                        continue;
+                    }
                     let ids: Vec<Mcid> = line.runs.iter().map(|r| r.source_index).collect();
                     page_candidates.push((text, ids));
                 }
@@ -272,8 +276,49 @@ fn plan_tables(
     (plans, assigned)
 }
 
-/// Leading list marker (`• - * ·`, `1.`, `1)`), including trailing spaces. Byte offset into
-/// `text` where the marker ends, or `None` when the line does not start with a marker.
+/// True for single-character bullet / dingbat markers (including Word Wingdings/Symbol PUA).
+fn is_bullet_char(c: char) -> bool {
+    matches!(
+        c,
+        '•' | '-'
+            | '*'
+            | '·'
+            | '–'
+            | '—'
+            | '▪'
+            | '▫'
+            | '▸'
+            | '▹'
+            | '►'
+            | '◦'
+            | '○'
+            | '●'
+            | '■'
+            | '□'
+            | '◆'
+            | '◇'
+            | '❖'
+            | '➢'
+            | '➤'
+            | '✓'
+            | '✔'
+            | '\u{f0b7}'
+            | '\u{f0a7}'
+            | '\u{f096}'
+            | '\u{f0b4}'
+            | '\u{f071}'
+            | '\u{f0d8}'
+            | '\u{f0fc}'
+            | '\u{f0a8}'
+            | '\u{f076}'
+            | '\u{f075}'
+            | '\u{f06e}'
+            | '\u{f06f}'
+    )
+}
+
+/// Leading list marker (`• - * ·`, `1.`, `1)`, `2.1.`), including trailing spaces. Byte offset
+/// into `text` where the marker ends, or `None` when the line does not start with a marker.
 fn marker_end(text: &str) -> Option<usize> {
     let mut chars = text.char_indices().peekable();
     while let Some((_, c)) = chars.peek() {
@@ -284,25 +329,43 @@ fn marker_end(text: &str) -> Option<usize> {
         }
     }
     let (start, first) = *chars.peek()?;
-    let mut end = if matches!(first, '•' | '-' | '*' | '·') {
+    let mut end = if is_bullet_char(first) {
         start + first.len_utf8()
     } else {
-        let mut digits = 0usize;
-        while let Some(&(_, c)) = chars.peek() {
-            if c.is_ascii_digit() {
-                digits += 1;
-                chars.next();
-            } else {
+        // Parse `1.`, `1)`, `2.1.`, `2.1)` (up to 4 numeric segments of 1..=3 digits each).
+        let bytes = text.as_bytes();
+        let mut i = start;
+        let mut parts = 0usize;
+        let mut marker_stop = None;
+        while parts < 4 {
+            let d_start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            let d_len = i - d_start;
+            if d_len == 0 || d_len > 3 {
                 break;
             }
+            parts += 1;
+            if i >= bytes.len() {
+                break;
+            }
+            if bytes[i] == b')' {
+                marker_stop = Some(i + 1);
+                break;
+            }
+            if bytes[i] == b'.' {
+                i += 1;
+                marker_stop = Some(i);
+                // Continue if another digit segment follows (e.g., `2.1.`).
+                if i < bytes.len() && bytes[i].is_ascii_digit() {
+                    continue;
+                }
+                break;
+            }
+            break;
         }
-        if digits == 0 {
-            return None;
-        }
-        match chars.peek() {
-            Some(&(i, '.')) | Some(&(i, ')')) => i + 1,
-            _ => return None,
-        }
+        marker_stop?
     };
     // Include the whitespace between the marker and the first word of the body.
     while end < text.len() {
@@ -411,6 +474,32 @@ impl PageEmitter<'_> {
             if self.line_consumed(line) {
                 continue;
             }
+            let text = line_text(line);
+            let starts_item = marker_end(&text).is_some();
+            // Continuation line of a wrapped list item: append into the previous LI's LBody.
+            if !starts_item && let Some(StructChild::Node(prev_li)) = list.children.last_mut() {
+                let body: Vec<Mcid> = self.run_mcids(line);
+                if !body.is_empty() {
+                    if let Some(StructChild::Node(lbody)) = prev_li
+                        .children
+                        .iter_mut()
+                        .rev()
+                        .find(|c| matches!(c, StructChild::Node(n) if n.role == Role::LBody))
+                    {
+                        lbody.bbox = Some(lbody.bbox.map_or(line.bbox, |b| b.union(&line.bbox)));
+                        push_unique(lbody, body, &mut self.placed);
+                    } else {
+                        let mut lbody = StructNode::new(self.new_id(), Role::LBody);
+                        lbody.bbox = Some(line.bbox);
+                        push_unique(&mut lbody, body, &mut self.placed);
+                        if !lbody.children.is_empty() {
+                            prev_li.children.push(StructChild::Node(lbody));
+                        }
+                    }
+                    prev_li.bbox = Some(prev_li.bbox.map_or(line.bbox, |b| b.union(&line.bbox)));
+                }
+                continue;
+            }
             let (label, body) = split_list_line(line);
             let mut li = StructNode::new(self.new_id(), Role::Li);
             li.bbox = Some(line.bbox);
@@ -426,7 +515,9 @@ impl PageEmitter<'_> {
                 }
                 lbl.bbox = bbox;
                 push_unique(&mut lbl, label, &mut self.placed);
-                li.children.push(StructChild::Node(lbl));
+                if !lbl.children.is_empty() {
+                    li.children.push(StructChild::Node(lbl));
+                }
             }
             if !body.is_empty() {
                 let mut lbody = StructNode::new(self.new_id(), Role::LBody);
@@ -438,7 +529,9 @@ impl PageEmitter<'_> {
                 }
                 lbody.bbox = bbox;
                 push_unique(&mut lbody, body, &mut self.placed);
-                li.children.push(StructChild::Node(lbody));
+                if !lbody.children.is_empty() {
+                    li.children.push(StructChild::Node(lbody));
+                }
             }
             if !li.children.is_empty() {
                 list.children.push(StructChild::Node(li));
@@ -452,47 +545,51 @@ impl PageEmitter<'_> {
         let mut table = StructNode::new(self.new_id(), Role::Table);
         table.bbox = Some(model.bbox);
         let header_rows = model.header_rows;
-        let mut rows: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+        // Group all cells by (row, col), so every emitted TR has the exact same column count
+        // (PDF/UA-1 clause 7.2-43).
+        let mut grid: BTreeMap<u32, HashMap<u32, usize>> = BTreeMap::new();
+        let mut max_col: u32 = model.cols;
         for (ci, cell) in model.cells.iter().enumerate() {
-            if plan.cells.get(ci).is_none_or(|ids| ids.is_empty()) {
-                continue;
-            }
-            rows.entry(cell.row).or_default().push(ci);
+            grid.entry(cell.row).or_default().insert(cell.col, ci);
+            max_col = max_col.max(cell.col + 1);
         }
-        if rows.is_empty() {
+        if grid.is_empty() || max_col == 0 {
             return None;
         }
         let mut head: Option<StructNode> = None;
         let mut body: Option<StructNode> = None;
-        for (row_index, mut cell_indices) in rows {
-            cell_indices.sort_by_key(|&ci| (model.cells[ci].col, model.cells[ci].row));
-            let mut tr = StructNode::new(self.new_id(), Role::Tr);
-            let mut row_bbox = None;
-            for &ci in &cell_indices {
-                let cell = &model.cells[ci];
-                let role = if cell.row < header_rows || cell.header {
-                    Role::Th
-                } else {
-                    Role::Td
-                };
-                let ids = plan.cells[ci].clone();
-                if ids.is_empty() {
-                    continue;
-                }
-                let mut node = StructNode::new(self.new_id(), role);
-                node.bbox = Some(cell.bbox);
-                push_unique(&mut node, ids, &mut self.placed);
-                if node.children.is_empty() {
-                    continue;
-                }
-                row_bbox = Some(row_bbox.map_or(cell.bbox, |b: Rect| b.union(&cell.bbox)));
-                tr.children.push(StructChild::Node(node));
-            }
-            if tr.children.is_empty() {
+        for (row_index, col_map) in grid {
+            // Skip rows that have zero unplaced MCIDs across all columns.
+            let has_content = col_map.values().any(|&ci| {
+                plan.cells
+                    .get(ci)
+                    .is_some_and(|ids| ids.iter().any(|m| !self.placed.contains(m)))
+            });
+            if !has_content {
                 continue;
             }
+            let mut tr = StructNode::new(self.new_id(), Role::Tr);
+            let mut row_bbox = None;
+            let is_header_row = row_index < header_rows;
+            for col in 0..max_col {
+                let cell_opt = col_map.get(&col).map(|&ci| (ci, &model.cells[ci]));
+                let role = match cell_opt {
+                    Some((_, cell)) if is_header_row || cell.header => Role::Th,
+                    None if is_header_row => Role::Th,
+                    _ => Role::Td,
+                };
+                let mut node = StructNode::new(self.new_id(), role);
+                if let Some((ci, cell)) = cell_opt {
+                    node.bbox = Some(cell.bbox);
+                    row_bbox = Some(row_bbox.map_or(cell.bbox, |b: Rect| b.union(&cell.bbox)));
+                    if let Some(ids) = plan.cells.get(ci) {
+                        push_unique(&mut node, ids.iter().copied(), &mut self.placed);
+                    }
+                }
+                tr.children.push(StructChild::Node(node));
+            }
             tr.bbox = row_bbox;
-            if row_index < header_rows {
+            if is_header_row {
                 let thead = head.get_or_insert_with(|| {
                     let mut n = StructNode::new(self.new_id(), Role::THead);
                     n.bbox = Some(model.bbox);
@@ -540,10 +637,72 @@ impl PageEmitter<'_> {
     }
 }
 
+const HEADING_SIZE_QUANTUM: f64 = 0.5;
+
+fn round_heading_size(size: f64) -> f64 {
+    (size / HEADING_SIZE_QUANTUM).round() * HEADING_SIZE_QUANTUM
+}
+
+fn block_font_size(block: &Block) -> f64 {
+    let mut weighted: Vec<(f64, usize)> = block
+        .lines
+        .iter()
+        .flat_map(|l| l.runs.iter())
+        .filter(|r| !r.text.trim().is_empty())
+        .map(|r| (r.font_size, r.text.trim().chars().count().max(1)))
+        .collect();
+    if weighted.is_empty() {
+        return 0.0;
+    }
+    weighted.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    let total: usize = weighted.iter().map(|(_, w)| *w).sum();
+    let mut seen = 0usize;
+    for (sz, w) in weighted {
+        seen += w;
+        if seen * 2 >= total {
+            return sz;
+        }
+    }
+    0.0
+}
+
+/// Distinct heading font-size tiers across the entire document, largest first. Nearby sizes
+/// within 12% are clustered into the same tier so minor cover/subheading variations do not push
+/// real H2 section headings down to H4/H5.
+fn doc_heading_sizes(analyses: &[PageAnalysis]) -> Vec<f64> {
+    let mut sizes: Vec<f64> = Vec::new();
+    for analysis in analyses {
+        for block in &analysis.blocks {
+            if matches!(block.kind, BlockKind::Heading { .. }) {
+                let sz = round_heading_size(block_font_size(block));
+                if sz > 0.0 {
+                    sizes.push(sz);
+                }
+            }
+        }
+    }
+    sizes.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+    let mut tiers: Vec<f64> = Vec::new();
+    for sz in sizes {
+        if tiers
+            .last()
+            .is_none_or(|&prev| prev > sz * 1.12 && prev - sz >= 1.5)
+        {
+            tiers.push(sz);
+            if tiers.len() == 6 {
+                break;
+            }
+        }
+    }
+    tiers
+}
+
 /// Build a Document tree with one Sect per page. MCIDs are page-local.
 pub fn synthesize(analyses: &[PageAnalysis]) -> StructureTree {
     let repeated = artifact_mcids(analyses);
+    let doc_h_sizes = doc_heading_sizes(analyses);
     let mut next = 1u32;
+    let mut prev_heading_level = 0u8;
     let mut root = StructNode::new(0, Role::Document);
     for (page, analysis) in analyses.iter().enumerate() {
         let sect_id = next;
@@ -600,8 +759,30 @@ pub fn synthesize(analyses: &[PageAnalysis]) -> StructureTree {
             let mcids = emitter.block_mcids(block);
             match block.kind {
                 BlockKind::Heading { level } => {
-                    if let Some(node) = emitter.leaf(Role::heading(level), Some(block.bbox), mcids)
+                    // Use document-wide heading font-size rank when the document has multiple
+                    // distinct heading sizes, then clamp per PDF/UA-1 clause 7.4.2-1 so headings
+                    // start at H1 and never skip levels.
+                    let desired = if doc_h_sizes.len() >= 2 {
+                        let sz = round_heading_size(block_font_size(block));
+                        let rank = doc_h_sizes
+                            .iter()
+                            .enumerate()
+                            .min_by(|(_, a), (_, b)| {
+                                (*a - sz)
+                                    .abs()
+                                    .partial_cmp(&(*b - sz).abs())
+                                    .unwrap_or(std::cmp::Ordering::Equal)
+                            })
+                            .map_or(0, |(idx, _)| idx);
+                        (rank as u8 + 1).min(6)
+                    } else {
+                        level
+                    };
+                    let clamped = desired.clamp(1, prev_heading_level.saturating_add(1).min(6));
+                    if let Some(node) =
+                        emitter.leaf(Role::heading(clamped), Some(block.bbox), mcids)
                     {
+                        prev_heading_level = clamped;
                         sect.children.push(StructChild::Node(node));
                     }
                 }
@@ -612,7 +793,18 @@ pub fn synthesize(analyses: &[PageAnalysis]) -> StructureTree {
                 }
                 BlockKind::ListItem | BlockKind::List { .. } => {
                     if let Some(node) = emitter.list(block) {
-                        sect.children.push(StructChild::Node(node));
+                        // Merge adjacent lists into one L when consecutive items arrive as
+                        // separate ListItem blocks.
+                        if let Some(StructChild::Node(prev)) = sect.children.last_mut()
+                            && prev.role == Role::L
+                        {
+                            if let Some(b) = node.bbox {
+                                prev.bbox = Some(prev.bbox.map_or(b, |pb| pb.union(&b)));
+                            }
+                            prev.children.extend(node.children);
+                        } else {
+                            sect.children.push(StructChild::Node(node));
+                        }
                     }
                 }
                 BlockKind::Figure => {
@@ -624,7 +816,12 @@ pub fn synthesize(analyses: &[PageAnalysis]) -> StructureTree {
                             figure.children.push(StructChild::Object(object));
                         }
                     }
-                    sect.children.push(StructChild::Node(figure));
+                    if !figure.children.is_empty() {
+                        if figure.alt.is_none() {
+                            figure.alt = Some(String::new());
+                        }
+                        sect.children.push(StructChild::Node(figure));
+                    }
                 }
                 BlockKind::Caption => {
                     if let Some(node) = emitter.leaf(Role::Caption, Some(block.bbox), mcids) {
@@ -632,7 +829,9 @@ pub fn synthesize(analyses: &[PageAnalysis]) -> StructureTree {
                     }
                 }
                 BlockKind::Table => {
-                    if let Some(node) = emitter.leaf(Role::Table, Some(block.bbox), mcids) {
+                    // Unclaimed runs inside a table block fall back to P so we never emit a bare
+                    // Table element without TR/TD children.
+                    if let Some(node) = emitter.leaf(Role::P, Some(block.bbox), mcids) {
                         sect.children.push(StructChild::Node(node));
                     }
                 }
@@ -984,5 +1183,152 @@ mod tests {
             seen.sort_unstable();
             assert_eq!(seen, vec![0, 1]);
         }
+    }
+
+    #[test]
+    fn headings_never_skip_levels_across_pages() {
+        let p0 = page(
+            0,
+            vec![
+                block(
+                    0,
+                    BlockKind::Heading { level: 3 },
+                    vec![line(700.0, vec![run("Doc Title", 0.0, 700.0, 0)])],
+                ),
+                block(
+                    1,
+                    BlockKind::Heading { level: 4 },
+                    vec![line(650.0, vec![run("Section A", 0.0, 650.0, 1)])],
+                ),
+            ],
+            Vec::new(),
+            vec![0, 1],
+        );
+        let p1 = page(
+            1,
+            vec![
+                block(
+                    0,
+                    BlockKind::Heading { level: 5 },
+                    vec![line(700.0, vec![run("Subsection", 0.0, 700.0, 0)])],
+                ),
+                block(
+                    1,
+                    BlockKind::Heading { level: 1 },
+                    vec![line(600.0, vec![run("Part Two", 0.0, 600.0, 1)])],
+                ),
+                block(
+                    2,
+                    BlockKind::Heading { level: 4 },
+                    vec![line(550.0, vec![run("Section B", 0.0, 550.0, 2)])],
+                ),
+            ],
+            Vec::new(),
+            vec![0, 1, 2],
+        );
+        let tree = synthesize(&[p0, p1]);
+        let mut found = Vec::new();
+        leaves(&tree.root, &mut found);
+        let roles: Vec<&str> = found.iter().map(|(r, _)| r.name()).collect();
+        // H3 -> H1, H4 -> H2, H5 -> H3, H1 -> H1, H4 -> H2
+        assert_eq!(roles, ["H1", "H2", "H3", "H1", "H2"]);
+    }
+
+    #[test]
+    fn table_rows_keep_equal_columns_when_cells_are_empty() {
+        let header = block(
+            0,
+            BlockKind::Paragraph,
+            vec![line(
+                100.0,
+                vec![
+                    run("A", 0.0, 100.0, 0),
+                    run("B", 100.0, 100.0, 1),
+                    run("C", 200.0, 100.0, 2),
+                ],
+            )],
+        );
+        // Body row only has runs in column 0 and column 2 (column 1 is empty).
+        let body = block(
+            1,
+            BlockKind::Paragraph,
+            vec![line(
+                80.0,
+                vec![run("1", 0.0, 80.0, 3), run("3", 200.0, 80.0, 4)],
+            )],
+        );
+        let mut cells = Vec::new();
+        for (row, y) in [(0u32, 95.0), (1u32, 75.0)] {
+            for col in 0..3u32 {
+                let x = f64::from(col) * 100.0;
+                cells.push(cell(row, col, Rect::new(x, y, x + 90.0, y + 20.0)));
+            }
+        }
+        let table = TableModel {
+            bbox: Rect::new(0.0, 75.0, 290.0, 115.0),
+            rows: 2,
+            cols: 3,
+            header_rows: 1,
+            cells,
+        };
+        let tree = synthesize(&[page(0, vec![header, body], vec![table], vec![0, 1])]);
+        let sect = match &tree.root.children[0] {
+            StructChild::Node(n) => n,
+            _ => panic!("no sect"),
+        };
+        let table_node = match &sect.children[0] {
+            StructChild::Node(n) => n,
+            _ => panic!("no table"),
+        };
+        let mut row_col_counts = Vec::new();
+        for part in &table_node.children {
+            if let StructChild::Node(p) = part {
+                for row in &p.children {
+                    if let StructChild::Node(tr) = row {
+                        assert_eq!(tr.role, Role::Tr);
+                        row_col_counts.push(tr.children.len());
+                    }
+                }
+            }
+        }
+        assert_eq!(row_col_counts, vec![3, 3]);
+    }
+
+    #[test]
+    fn wrapped_list_item_appends_continuation_to_lbody() {
+        let item = block(
+            0,
+            BlockKind::ListItem,
+            vec![
+                line(
+                    100.0,
+                    vec![run("▪", 0.0, 100.0, 0), run("First line", 20.0, 100.0, 1)],
+                ),
+                line(86.0, vec![run("continued here", 20.0, 86.0, 2)]),
+            ],
+        );
+        let tree = synthesize(&[page(0, vec![item], Vec::new(), vec![0])]);
+        let sect = match &tree.root.children[0] {
+            StructChild::Node(n) => n,
+            _ => panic!("no sect"),
+        };
+        let l = match &sect.children[0] {
+            StructChild::Node(n) => n,
+            _ => panic!("no list"),
+        };
+        assert_eq!(l.children.len(), 1);
+        let li = match &l.children[0] {
+            StructChild::Node(n) => n,
+            _ => panic!("no li"),
+        };
+        let parts: Vec<(Role, Vec<Mcid>)> = li
+            .children
+            .iter()
+            .map(|c| match c {
+                StructChild::Node(n) => (n.role.clone(), n.mcids()),
+                _ => panic!("non-node in LI"),
+            })
+            .collect();
+        assert_eq!(parts, vec![(Role::Lbl, vec![0]), (Role::LBody, vec![1, 2])]);
     }
 }

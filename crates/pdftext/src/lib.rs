@@ -28,9 +28,13 @@ struct FontInfo {
     two_byte: bool,
     to_unicode: Option<CMap>,
     encoding: Option<&'static [&'static str; 256]>,
+    /// `/Encoding /Differences` overrides mapped to Unicode strings.
+    differences: HashMap<u8, String>,
     /// Type0 `/Encoding` CMap when embedded (character code -> CID).
     cid_map: Option<CMap>,
     widths: FontWidths,
+    bold: bool,
+    italic: bool,
 }
 
 impl FontInfo {
@@ -187,13 +191,178 @@ fn type0_widths(doc: &Document, fd: &Dict) -> FontWidths {
     out
 }
 
+/// Resolve `/Resources` on a page, walking `/Parent` `/Pages` nodes when inherited.
+fn page_resources<'a>(doc: &'a Document, page: &'a Dict) -> Option<&'a Dict> {
+    let mut cur = page;
+    for _ in 0..32 {
+        if let Some(res) = cur
+            .get("Resources")
+            .map(|o| doc.resolve(o))
+            .and_then(|o| o.as_dict())
+        {
+            return Some(res);
+        }
+        let Some(parent) = cur
+            .get("Parent")
+            .map(|o| doc.resolve(o))
+            .and_then(|o| o.as_dict())
+        else {
+            break;
+        };
+        cur = parent;
+    }
+    None
+}
+
+/// Resolve `/MediaBox` on a page, walking `/Parent` `/Pages` nodes when inherited.
+fn page_media_box(doc: &Document, page: &Dict) -> Rect {
+    let mut cur = page;
+    for _ in 0..32 {
+        if let Some(a) = cur
+            .get("MediaBox")
+            .map(|o| doc.resolve(o))
+            .and_then(|o| o.as_array())
+        {
+            let v: Vec<f64> = a
+                .iter()
+                .filter_map(|o| match doc.resolve(o) {
+                    Object::Int(i) => Some(*i as f64),
+                    Object::Real(r) => Some(*r),
+                    _ => None,
+                })
+                .collect();
+            if v.len() == 4 {
+                return Rect::new(v[0], v[1], v[2], v[3]);
+            }
+        }
+        let Some(parent) = cur
+            .get("Parent")
+            .map(|o| doc.resolve(o))
+            .and_then(|o| o.as_dict())
+        else {
+            break;
+        };
+        cur = parent;
+    }
+    Rect::new(0.0, 0.0, 612.0, 792.0)
+}
+
+fn glyph_to_string(glyph: &str) -> Option<String> {
+    if glyph.is_empty() || glyph == ".notdef" {
+        return None;
+    }
+    if let Some(u) = encoding::glyph_unicode(glyph)
+        && let Some(ch) = char::from_u32(u)
+    {
+        return Some(ch.to_string());
+    }
+    None
+}
+
+fn parse_differences(doc: &Document, enc_dict: &Dict) -> HashMap<u8, String> {
+    let mut diffs = HashMap::new();
+    let Some(arr) = enc_dict
+        .get("Differences")
+        .map(|o| doc.resolve(o))
+        .and_then(|o| o.as_array())
+    else {
+        return diffs;
+    };
+    let mut code: i64 = 0;
+    for item in arr {
+        match doc.resolve(item) {
+            Object::Int(i) => code = *i,
+            Object::Real(r) => code = *r as i64,
+            Object::Name(n) => {
+                if (0..256).contains(&code) {
+                    let gname = String::from_utf8_lossy(n);
+                    if let Some(s) = glyph_to_string(&gname) {
+                        diffs.insert(code as u8, s);
+                    }
+                }
+                code += 1;
+            }
+            _ => {}
+        }
+    }
+    diffs
+}
+
+fn detect_font_style(doc: &Document, fd: &Dict, two_byte: bool) -> (bool, bool) {
+    let descriptor = if two_byte {
+        fd.get("DescendantFonts")
+            .map(|o| doc.resolve(o))
+            .and_then(|o| o.as_array())
+            .and_then(|a| a.first())
+            .map(|o| doc.resolve(o))
+            .and_then(|o| o.as_dict())
+            .and_then(|cid| cid.get("FontDescriptor"))
+            .map(|o| doc.resolve(o))
+            .and_then(|o| o.as_dict())
+            .or_else(|| {
+                fd.get("FontDescriptor")
+                    .map(|o| doc.resolve(o))
+                    .and_then(|o| o.as_dict())
+            })
+    } else {
+        fd.get("FontDescriptor")
+            .map(|o| doc.resolve(o))
+            .and_then(|o| o.as_dict())
+    };
+    let mut names = String::new();
+    if let Some(bf) = fd.name("BaseFont") {
+        let s = String::from_utf8_lossy(bf);
+        names.push_str(encoding::strip_subset(&s));
+        names.push(' ');
+    }
+    let mut flags: i64 = 0;
+    let mut weight: f64 = 0.0;
+    let mut italic_angle: f64 = 0.0;
+    if let Some(desc) = descriptor {
+        if let Some(fnm) = desc.name("FontName") {
+            let s = String::from_utf8_lossy(fnm);
+            names.push_str(encoding::strip_subset(&s));
+            names.push(' ');
+        }
+        flags = desc
+            .get("Flags")
+            .map(|o| doc.resolve(o))
+            .and_then(|o| o.as_i64())
+            .unwrap_or(0);
+        weight = desc
+            .get("FontWeight")
+            .map(|o| doc.resolve(o))
+            .and_then(|o| o.as_f64())
+            .unwrap_or(0.0);
+        italic_angle = desc
+            .get("ItalicAngle")
+            .map(|o| doc.resolve(o))
+            .and_then(|o| o.as_f64())
+            .unwrap_or(0.0);
+    }
+    let lower = names.to_ascii_lowercase();
+    let bold_name = lower.contains("bold")
+        || lower.contains("black")
+        || lower.contains("heavy")
+        || lower.contains("demi")
+        || lower.contains("semibold")
+        || lower.contains("semi-bold")
+        || lower.contains("extrabold")
+        || lower.contains("ultrabold")
+        || lower.contains("-bd")
+        || lower.contains(",bd");
+    let italic_name = lower.contains("italic")
+        || lower.contains("oblique")
+        || lower.contains("slant")
+        || lower.contains("ital");
+    let bold = bold_name || weight >= 600.0 || (flags & (1 << 18)) != 0;
+    let italic = italic_name || (flags & (1 << 6)) != 0 || italic_angle.abs() >= 1.0;
+    (bold, italic)
+}
+
 fn font_map(doc: &Document, page: &Dict) -> HashMap<Vec<u8>, FontInfo> {
     let mut out = HashMap::new();
-    let Some(res) = page
-        .get("Resources")
-        .map(|o| doc.resolve(o))
-        .and_then(|o| o.as_dict())
-    else {
+    let Some(res) = page_resources(doc, page) else {
         return out;
     };
     let Some(fonts) = res
@@ -214,16 +383,29 @@ fn font_map(doc: &Document, page: &Dict) -> HashMap<Vec<u8>, FontInfo> {
             .and_then(|o| o.as_stream())
             .and_then(filters::decode_full)
             .map(|b| CMap::parse(&b));
+        let mut differences = HashMap::new();
         let encoding = if two_byte {
             None
         } else {
-            fd.get("Encoding")
+            let base = fd
+                .get("Encoding")
                 .map(|o| doc.resolve(o))
                 .and_then(|e| match e {
                     Object::Name(n) => encoding::base_encoding(n),
-                    Object::Dict(d) => d.name("BaseEncoding").and_then(encoding::base_encoding),
+                    Object::Dict(d) => {
+                        differences = parse_differences(doc, d);
+                        d.name("BaseEncoding").and_then(encoding::base_encoding)
+                    }
                     _ => None,
-                })
+                });
+            base.or_else(|| {
+                let bf = fd.name("BaseFont")?;
+                match encoding::std14_name(&String::from_utf8_lossy(bf)) {
+                    Some("Symbol") => encoding::base_encoding(b"SymbolSetEncoding"),
+                    Some("ZapfDingbats") => encoding::base_encoding(b"ZapfDingbatsEncoding"),
+                    _ => None,
+                }
+            })
         };
         let cid_map = if two_byte {
             fd.get("Encoding")
@@ -239,32 +421,42 @@ fn font_map(doc: &Document, page: &Dict) -> HashMap<Vec<u8>, FontInfo> {
         } else {
             simple_widths(doc, fd)
         };
+        let (bold, italic) = detect_font_style(doc, fd, two_byte);
         out.insert(
             name.clone(),
             FontInfo {
                 two_byte,
                 to_unicode,
                 encoding,
+                differences,
                 cid_map,
                 widths,
+                bold,
+                italic,
             },
         );
     }
     out
 }
 
-/// Decode one shown string and return its text and glyph advance in em units
-/// (sum of character widths / 1000).
-fn decode_measured(font: Option<&FontInfo>, bytes: &[u8]) -> (String, f64) {
+/// Decode one shown string and return `(text, em_advance, char_count, space_count)`.
+fn decode_measured(font: Option<&FontInfo>, bytes: &[u8]) -> (String, f64, usize, usize) {
     let Some(font) = font else {
-        let text = bytes.iter().map(|&b| b as char).collect();
-        return (text, bytes.len() as f64 * 0.5);
+        let text: String = bytes.iter().map(|&b| b as char).collect();
+        let spaces = bytes.iter().filter(|&&b| b == 0x20).count();
+        return (text, bytes.len() as f64 * 0.5, bytes.len(), spaces);
     };
     let mut s = String::new();
     let mut em = 0.0f64;
+    let mut chars = 0usize;
+    let mut spaces = 0usize;
     if font.two_byte {
         for (code, nbytes) in font.codes(bytes) {
             em += font.width(code, nbytes) / 1000.0;
+            chars += 1;
+            if nbytes == 1 && code == 0x20 {
+                spaces += 1;
+            }
             if let Some(t) = font.to_unicode.as_ref().and_then(|c| c.bf.get(&code)) {
                 s.push_str(t);
             } else {
@@ -274,11 +466,19 @@ fn decode_measured(font: Option<&FontInfo>, bytes: &[u8]) -> (String, f64) {
     } else {
         for &b in bytes {
             em += font.width(u32::from(b), 1) / 1000.0;
+            chars += 1;
+            if b == 0x20 {
+                spaces += 1;
+            }
             if let Some(t) = font
                 .to_unicode
                 .as_ref()
                 .and_then(|c| c.bf.get(&u32::from(b)))
             {
+                s.push_str(t);
+                continue;
+            }
+            if let Some(t) = font.differences.get(&b) {
                 s.push_str(t);
                 continue;
             }
@@ -295,7 +495,47 @@ fn decode_measured(font: Option<&FontInfo>, bytes: &[u8]) -> (String, f64) {
             s.push(b as char);
         }
     }
-    (s, em)
+    (s, em, chars, spaces)
+}
+
+/// Negative TJ kerning adjustment (in ems) above which we insert a word space.
+const TJ_SPACE_THRESHOLD_EM: f64 = 0.16;
+
+/// Decode a `TJ` array, returning `(text, em_advance, char_count, space_count)`.
+fn decode_tj_measured(font: Option<&FontInfo>, items: &[Object]) -> (String, f64, usize, usize) {
+    let mut text = String::new();
+    let mut em_advance = 0.0f64;
+    let mut char_count = 0usize;
+    let mut space_count = 0usize;
+    let mut pending_gap_em = 0.0f64;
+    for it in items {
+        match it {
+            Object::String(b) => {
+                let (t, em, ch, sp) = decode_measured(font, b);
+                if !t.is_empty() {
+                    if pending_gap_em >= TJ_SPACE_THRESHOLD_EM
+                        && !text.is_empty()
+                        && !text.ends_with(char::is_whitespace)
+                        && !t.starts_with(char::is_whitespace)
+                    {
+                        text.push(' ');
+                    }
+                    text.push_str(&t);
+                    pending_gap_em = 0.0;
+                }
+                em_advance += em;
+                char_count += ch;
+                space_count += sp;
+            }
+            Object::Int(_) | Object::Real(_) => {
+                let adj = it.as_f64().unwrap_or(0.0);
+                em_advance -= adj / 1000.0;
+                pending_gap_em += -adj / 1000.0;
+            }
+            _ => {}
+        }
+    }
+    (text, em_advance, char_count, space_count)
 }
 
 fn decode(font: Option<&FontInfo>, bytes: &[u8]) -> String {
@@ -321,6 +561,17 @@ fn text_of(op: &Op) -> Option<&[u8]> {
     op.args.last().and_then(|o| o.as_string())
 }
 
+fn mat_mul(m1: [f64; 6], m2: [f64; 6]) -> [f64; 6] {
+    [
+        m1[0] * m2[0] + m1[1] * m2[2],
+        m1[0] * m2[1] + m1[1] * m2[3],
+        m1[2] * m2[0] + m1[3] * m2[2],
+        m1[2] * m2[1] + m1[3] * m2[3],
+        m1[4] * m2[0] + m1[5] * m2[2] + m2[4],
+        m1[4] * m2[1] + m1[5] * m2[3] + m2[5],
+    ]
+}
+
 fn translate(m: [f64; 6], tx: f64, ty: f64) -> [f64; 6] {
     [
         m[0],
@@ -330,6 +581,113 @@ fn translate(m: [f64; 6], tx: f64, ty: f64) -> [f64; 6] {
         tx * m[0] + ty * m[2] + m[4],
         tx * m[1] + ty * m[3] + m[5],
     ]
+}
+
+fn is_numbered_marker(t: &str) -> bool {
+    let Some(body) = t.strip_suffix('.').or_else(|| t.strip_suffix(')')) else {
+        return false;
+    };
+    if body.is_empty() || body.len() > 11 {
+        return false;
+    }
+    let mut parts = 0usize;
+    for part in body.split('.') {
+        if part.is_empty() || part.len() > 3 || !part.chars().all(|c| c.is_ascii_digit()) {
+            return false;
+        }
+        parts += 1;
+    }
+    (1..=4).contains(&parts)
+}
+
+fn is_bare_marker_text(text: &str) -> bool {
+    let t = text.trim();
+    if t.is_empty() {
+        return false;
+    }
+    if t.chars().count() == 1 {
+        let c = t.chars().next().unwrap();
+        return matches!(
+            c,
+            '•' | '-'
+                | '*'
+                | '·'
+                | '–'
+                | '—'
+                | '▪'
+                | '▫'
+                | '▸'
+                | '▹'
+                | '►'
+                | '◦'
+                | '○'
+                | '●'
+                | '■'
+                | '□'
+                | '◆'
+                | '◇'
+                | '❖'
+                | '➢'
+                | '➤'
+                | '✓'
+                | '✔'
+                | '\u{f0b7}'
+                | '\u{f0a7}'
+                | '\u{f096}'
+                | '\u{f0b4}'
+                | '\u{f071}'
+                | '\u{f0d8}'
+                | '\u{f0fc}'
+                | '\u{f0a8}'
+        );
+    }
+    is_numbered_marker(t)
+}
+
+fn breaks_run(op: &Op) -> bool {
+    matches!(
+        op.op.as_slice(),
+        b"BDC"
+            | b"BMC"
+            | b"EMC"
+            | b"S"
+            | b"s"
+            | b"f"
+            | b"F"
+            | b"f*"
+            | b"B"
+            | b"B*"
+            | b"b"
+            | b"b*"
+            | b"Do"
+            | b"sh"
+            | b"BI"
+    )
+}
+
+#[derive(Clone)]
+struct GState {
+    ctm: [f64; 6],
+    font_name: Vec<u8>,
+    font_size: f64,
+    leading: f64,
+    char_space: f64,
+    word_space: f64,
+    horiz_scale: f64,
+}
+
+impl Default for GState {
+    fn default() -> Self {
+        Self {
+            ctm: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            font_name: Vec::new(),
+            font_size: 12.0,
+            leading: 0.0,
+            char_space: 0.0,
+            word_space: 0.0,
+            horiz_scale: 100.0,
+        }
+    }
 }
 
 /// All text runs on a page, in content-stream order. Consecutive text-showing operations that
@@ -351,11 +709,10 @@ pub fn extract(doc: &Document, page_index: u32) -> Result<Vec<TextRun>, Error> {
     })?;
     let ops = content::parse(&raw);
     let mut runs: Vec<TextRun> = Vec::new();
-    let mut font_name: Vec<u8> = Vec::new();
-    let mut font_size = 12.0f64;
+    let mut gs = GState::default();
+    let mut gstack: Vec<GState> = Vec::new();
     let mut tm = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
     let mut tlm = tm;
-    let mut leading = 0.0f64;
     // State of the run a further text operation could extend.
     let mut run_open = false;
     let mut run_font: Vec<u8> = Vec::new();
@@ -364,12 +721,43 @@ pub fn extract(doc: &Document, page_index: u32) -> Result<Vec<TextRun>, Error> {
     let mut last_end_x = 0.0f64;
     for op in &ops {
         match op.op.as_slice() {
+            b"q" => {
+                if gstack.len() < 256 {
+                    gstack.push(gs.clone());
+                }
+            }
+            b"Q" => {
+                if let Some(prev) = gstack.pop() {
+                    gs = prev;
+                }
+            }
+            b"cm" => {
+                let n = nums(op);
+                if n.len() == 6 {
+                    gs.ctm = mat_mul([n[0], n[1], n[2], n[3], n[4], n[5]], gs.ctm);
+                }
+            }
             b"Tf" => {
                 if let Some(Object::Name(n)) = op.args.first() {
-                    font_name = n.clone();
+                    gs.font_name = n.clone();
                 }
                 if let Some(v) = nums(op).first() {
-                    font_size = *v;
+                    gs.font_size = *v;
+                }
+            }
+            b"Tc" => {
+                if let Some(v) = nums(op).first() {
+                    gs.char_space = *v;
+                }
+            }
+            b"Tw" => {
+                if let Some(v) = nums(op).first() {
+                    gs.word_space = *v;
+                }
+            }
+            b"Tz" => {
+                if let Some(v) = nums(op).first() {
+                    gs.horiz_scale = *v;
                 }
             }
             b"Tm" => {
@@ -385,17 +773,17 @@ pub fn extract(doc: &Document, page_index: u32) -> Result<Vec<TextRun>, Error> {
                     tlm = translate(tlm, n[0], n[1]);
                     tm = tlm;
                     if op.is("TD") {
-                        leading = -n[1];
+                        gs.leading = -n[1];
                     }
                 }
             }
             b"T*" => {
-                tlm = translate(tlm, 0.0, -leading);
+                tlm = translate(tlm, 0.0, -gs.leading);
                 tm = tlm;
             }
             b"TL" => {
                 if let Some(v) = nums(op).first() {
-                    leading = *v;
+                    gs.leading = *v;
                 }
             }
             b"BT" => {
@@ -403,88 +791,137 @@ pub fn extract(doc: &Document, page_index: u32) -> Result<Vec<TextRun>, Error> {
                 tlm = tm;
             }
             b"'" => {
-                tlm = translate(tlm, 0.0, -leading);
+                tlm = translate(tlm, 0.0, -gs.leading);
                 tm = tlm;
             }
             b"\"" => {
-                tlm = translate(tlm, 0.0, -leading);
+                let n = nums(op);
+                if n.len() >= 2 {
+                    gs.word_space = n[0];
+                    gs.char_space = n[1];
+                }
+                tlm = translate(tlm, 0.0, -gs.leading);
                 tm = tlm;
             }
             _ => {}
         }
         let is_text = op.is("Tj") || op.is("TJ") || op.is("'") || op.is("\"");
         if !is_text {
-            // A run is one marked-content sequence: marked-content operators inside it would
-            // have to be nested, so they end it.
-            if op.is("BDC") || op.is("BMC") || op.is("EMC") {
+            // A run is one marked-content sequence: marked-content and painting operators
+            // inside it would nest or mis-tag non-text graphics, so they end it.
+            if breaks_run(op) {
                 run_open = false;
             }
             continue;
         }
-        let mut text = String::new();
-        let mut em_advance = 0.0f64;
-        if op.is("TJ") {
+        let font_info = fonts.get(&gs.font_name);
+        let (text, em_advance, char_count, space_count) = if op.is("TJ") {
             if let Some(Object::Array(items)) = op.args.first() {
-                for it in items {
-                    match it {
-                        Object::String(b) => {
-                            let (t, em) = decode_measured(fonts.get(&font_name), b);
-                            text.push_str(&t);
-                            em_advance += em;
-                        }
-                        Object::Int(_) | Object::Real(_) => {
-                            em_advance -= it.as_f64().unwrap_or(0.0) / 1000.0;
-                        }
-                        _ => {}
-                    }
-                }
+                decode_tj_measured(font_info, items)
+            } else {
+                (String::new(), 0.0, 0, 0)
             }
         } else if let Some(b) = text_of(op) {
-            let (t, em) = decode_measured(fonts.get(&font_name), b);
-            text = t;
-            em_advance = em;
-        }
-        let scale = (tm[0] * tm[0] + tm[1] * tm[1]).sqrt().max(0.0001);
-        let size = (font_size * scale).max(0.1);
-        let advance = (em_advance * font_size * scale).max(0.0);
-        let x = tm[4];
-        let y = tm[5];
-        let bbox = Rect::new(x, y - size * 0.2, x + advance, y + size * 0.8);
+            decode_measured(font_info, b)
+        } else {
+            (String::new(), 0.0, 0, 0)
+        };
+        let trm = mat_mul(tm, gs.ctm);
+        let scale_y = (trm[2] * trm[2] + trm[3] * trm[3]).sqrt().max(0.0001);
+        let size = (gs.font_size.abs() * scale_y).max(0.1);
+        let hscale = gs.horiz_scale / 100.0;
+        let tx_advance = (em_advance * gs.font_size
+            + char_count as f64 * gs.char_space
+            + space_count as f64 * gs.word_space)
+            * hscale;
+        let tm_next = translate(tm, tx_advance, 0.0);
+        let trm_next = mat_mul(tm_next, gs.ctm);
+        let x = trm[4];
+        let y = trm[5];
+        let end_x = trm_next[4];
+        let end_y = trm_next[5];
+        let advance = (end_x - x).hypot(end_y - y).max(0.0);
+        // Trim invisible trailing ASCII spaces from the visible bounding box (while keeping full
+        // `tm_next` / `last_end_x` for cursor tracking) so justified trailing spaces with large
+        // `Tw` do not bleed across tight multi-column gutters.
+        let trailing_spaces = if text.trim().is_empty() {
+            0
+        } else {
+            text.bytes().rev().take_while(|&b| b == b' ').count()
+        };
+        let (vis_end_x, vis_end_y) = if trailing_spaces > 0 {
+            let space_em = font_info.map_or(0.25, |f| f.width(0x20, 1) / 1000.0);
+            let trim_tx = trailing_spaces as f64
+                * (space_em * gs.font_size + gs.char_space + gs.word_space)
+                * hscale;
+            let vis_tx = (tx_advance - trim_tx).max(0.0);
+            let vis_trm = mat_mul(translate(tm, vis_tx, 0.0), gs.ctm);
+            (vis_trm[4], vis_trm[5])
+        } else {
+            (end_x, end_y)
+        };
+        let horizontal = trm[0] > 0.0 && trm[1].abs() <= trm[0].abs() * 0.25;
+        let bbox = if horizontal {
+            Rect::new(
+                x.min(vis_end_x),
+                y - size * 0.2,
+                x.max(vis_end_x),
+                y + size * 0.8,
+            )
+        } else {
+            Rect::new(
+                x.min(vis_end_x) - size * 0.2,
+                y.min(vis_end_y) - size * 0.2,
+                x.max(vis_end_x) + size * 0.8,
+                y.max(vis_end_y) + size * 0.8,
+            )
+        };
+        let dx = x - last_end_x;
+        let prev_bare_marker = runs.last().is_some_and(|r| is_bare_marker_text(&r.text));
         let continues = run_open
-            && font_name == run_font
-            && (size - run_size).abs() <= 0.01
+            && horizontal
+            && gs.font_name == run_font
+            && (size - run_size).abs() <= 0.05
             && (y - run_baseline).abs() <= 0.2 * size
-            && (x - last_end_x).abs() <= 0.25 * size;
+            && dx >= -0.25 * size
+            && dx <= 0.45 * size
+            && !(prev_bare_marker && dx > 0.12 * size && !text.trim().is_empty());
         if continues && let Some(run) = runs.last_mut() {
+            if dx > 0.15 * size
+                && !run.text.is_empty()
+                && !run.text.ends_with(char::is_whitespace)
+                && !text.starts_with(char::is_whitespace)
+            {
+                run.text.push(' ');
+            }
             run.text.push_str(&text);
-            run.advance += advance;
+            run.advance += advance + dx.max(0.0);
             run.bbox = run.bbox.union(&bbox);
             run.source_count += 1;
         } else {
             let ordinal = runs.len() as u32;
+            let (bold, italic) = font_info.map_or((false, false), |f| (f.bold, f.italic));
             runs.push(TextRun {
                 text,
                 bbox,
                 origin: Point { x, y },
-                font_name: String::from_utf8_lossy(&font_name).into_owned(),
+                font_name: String::from_utf8_lossy(&gs.font_name).into_owned(),
                 font_size: size,
-                bold: false,
-                italic: false,
+                bold,
+                italic,
                 color: [0.0, 0.0, 0.0],
                 mcid: Some(ordinal),
                 advance,
                 source_index: ordinal,
                 source_count: 1,
             });
-            run_font = font_name.clone();
+            run_font = gs.font_name.clone();
             run_size = size;
             run_baseline = y;
-            run_open = true;
+            run_open = horizontal;
         }
-        last_end_x = x + advance * tm[0] / scale;
-        // Advance along the text x-axis.
-        tm[4] = last_end_x;
-        tm[5] = y + advance * tm[1] / scale;
+        last_end_x = end_x;
+        tm = tm_next;
     }
     Ok(runs)
 }
@@ -499,26 +936,8 @@ pub fn extract_images(doc: &Document, page_index: u32) -> Result<Vec<ImageBlock>
     let Some(page) = doc.get(page_num).and_then(|o| o.as_dict()) else {
         return Ok(Vec::new());
     };
-    let page_box = page
-        .get("MediaBox")
-        .map(|o| doc.resolve(o))
-        .and_then(|o| o.as_array())
-        .and_then(|a| {
-            let v: Vec<f64> = a
-                .iter()
-                .filter_map(|o| match o {
-                    Object::Int(i) => Some(*i as f64),
-                    Object::Real(r) => Some(*r),
-                    _ => None,
-                })
-                .collect();
-            (v.len() == 4).then(|| Rect::new(v[0], v[1], v[2], v[3]))
-        })
-        .unwrap_or(Rect::new(0.0, 0.0, 612.0, 792.0));
-    let Some(xobjects) = page
-        .get("Resources")
-        .map(|o| doc.resolve(o))
-        .and_then(|o| o.as_dict())
+    let page_box = page_media_box(doc, page);
+    let Some(xobjects) = page_resources(doc, page)
         .and_then(|r| r.get("XObject"))
         .map(|o| doc.resolve(o))
         .and_then(|o| o.as_dict())
@@ -676,7 +1095,20 @@ pub fn mcid_texts(doc: &Document, page_index: u32) -> Result<Vec<(u32, String)>,
     let mut out: Vec<(u32, String)> = Vec::new();
     let mut frames: Vec<(Option<u32>, String)> = Vec::new();
     let mut font_name: Vec<u8> = Vec::new();
+    let mut font_stack: Vec<Vec<u8>> = Vec::new();
     for op in &ops {
+        if op.is("q") {
+            if font_stack.len() < 256 {
+                font_stack.push(font_name.clone());
+            }
+            continue;
+        }
+        if op.is("Q") {
+            if let Some(prev) = font_stack.pop() {
+                font_name = prev;
+            }
+            continue;
+        }
         if op.is("BDC") || op.is("BMC") {
             let mcid = op
                 .args
@@ -711,11 +1143,8 @@ pub fn mcid_texts(doc: &Document, page_index: u32) -> Result<Vec<(u32, String)>,
         };
         if op.is("TJ") {
             if let Some(Object::Array(items)) = op.args.first() {
-                for it in items {
-                    if let Object::String(b) = it {
-                        buf.push_str(&decode(fonts.get(&font_name), b));
-                    }
-                }
+                let (t, _, _, _) = decode_tj_measured(fonts.get(&font_name), items);
+                buf.push_str(&t);
             }
         } else if let Some(b) = text_of(op) {
             buf.push_str(&decode(fonts.get(&font_name), b));
@@ -928,5 +1357,73 @@ mod tests {
         // CIDs 65,66 = 500,600; 67,68 = 700; at 10pt: 5 + 6 + 7 + 7 = 25 units.
         assert!((runs[0].advance - 25.0).abs() < 1e-9, "{}", runs[0].advance);
         assert!((runs[0].bbox.x1 - 225.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn ctm_stack_transforms_coordinates_and_scale() {
+        let doc = doc_with_font(
+            fixed_width_font(),
+            b"q 1 0 0 -1 0 1008 cm q 1 0 0 1 100 50 cm BT /F1 10 Tf 1 0 0 -1 0 8 Tm (AB) Tj ET Q BT /F1 10 Tf 1 0 0 -1 10 20 Tm (CD) Tj ET Q",
+        );
+        let runs = extract(&doc, 0).unwrap();
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].text, "AB");
+        assert!((runs[0].origin.x - 100.0).abs() < 1e-6);
+        assert!((runs[0].origin.y - 950.0).abs() < 1e-6);
+        assert!((runs[0].font_size - 10.0).abs() < 1e-6);
+        assert_eq!(runs[1].text, "CD");
+        assert!((runs[1].origin.x - 10.0).abs() < 1e-6);
+        assert!((runs[1].origin.y - 988.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn tj_large_negative_kerning_inserts_word_space() {
+        let doc = doc_with_font(
+            fixed_width_font(),
+            b"BT /F1 10 Tf 100 700 Td [(Hello) -250 (World) -20 (s)] TJ ET",
+        );
+        let runs = extract(&doc, 0).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].text, "Hello Worlds");
+        assert_eq!(runs[0].source_count, 1);
+    }
+
+    #[test]
+    fn coalesced_word_gap_inserts_space_and_keeps_source_count() {
+        let doc = doc_with_font(
+            fixed_width_font(),
+            b"BT /F1 10 Tf 100 700 Td (A) Tj 7.5 0 Td (B) Tj ET",
+        );
+        // A advance = 5.0; next x = 107.5 -> dx = 2.5 = 0.25 * size -> space inserted.
+        let runs = extract(&doc, 0).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].text, "A B");
+        assert_eq!(runs[0].source_count, 2);
+    }
+
+    #[test]
+    fn encoding_differences_and_font_style() {
+        let mut font = fixed_width_font();
+        font.set(
+            "BaseFont",
+            Object::Name(b"ABCDEF+Helvetica-BoldOblique".to_vec()),
+        );
+        let mut enc = Dict::new();
+        enc.set("BaseEncoding", Object::Name(b"WinAnsiEncoding".to_vec()));
+        enc.set(
+            "Differences",
+            Object::Array(vec![
+                Object::Int(1),
+                Object::Name(b"bullet".to_vec()),
+                Object::Name(b"endash".to_vec()),
+            ]),
+        );
+        font.set("Encoding", Object::Dict(enc));
+        let doc = doc_with_font(font, b"BT /F1 12 Tf 72 700 Td <0102> Tj ET");
+        let runs = extract(&doc, 0).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].text, "•–");
+        assert!(runs[0].bold);
+        assert!(runs[0].italic);
     }
 }
