@@ -10,11 +10,11 @@ The orchestrator fills these from a full scoreboard run, never from an agent's r
 | Stream | Owns | Current work | Last judged |
 |---|---|---|---|
 | **WS0 orchestrator** | `crates/core`, `bench/`, `docs/`, integration | Spine done (checkpoint 3); wave 1 next | J1 83%, J3 1.000, J4 100%, J6 100%, J8 100% (5 docs), J5 39% (4 docs) |
-| **WS1 pdfobj/text** | `crates/pdfobj`, `crates/pdftext` | Vendor done; editing + extraction working. Next: link annotations, `/StructParents` edge cases, font widths | J4 100%, J6 100% |
-| **WS2 layout** | `crates/layout` | Crude single-column lines/blocks/headings; tables and columns next | J5 39% |
-| **WS3 structgen** | `crates/structgen` | P/H/L per page working; tables, artifacts and Alt next | J8 100% (5 docs) |
+| **WS1 pdfobj/text** | `crates/pdfobj`, `crates/pdftext` | Link annotations, `/Lang` validation, real font advances merged; run coalescing in progress (one MCID per run) | J4 100%, J6 100%; real-doc J8 pending |
+| **WS2 layout** | `crates/layout` | Grid tables, column-major order, heading ranks, list markers merged | 20/20 tables, 100% cells, 100% list items (layout-level) |
+| **WS3 structgen** | `crates/structgen` | Tables (TH/TD + Scope/Headers), lists (Lbl/LBody), repeated-header artifacts merged | J8 fixtures 100% (5 docs), J5 100% (10 docs) |
 | **WS4 forms/metadata** | `crates/forms` | AcroForm labels, tooltips, tab order, XMP, `/Lang`, `/DisplayDocTitle` | — |
-| **WS5 verify** | `crates/verify` | 11 native rules; rule coverage must reach veraPDF agreement | J1 agreement 58% |
+| **WS5 verify** | `crates/verify` | Machine-rule expansion in progress (metadata/structure/content/fonts) | J1 agreement 58% before wave |
 | **WS6 surfaces** | `crates/cli`, `crates/wasm`, `crates/api` | CLI, CI action, WASM checker, hosted API | — |
 | **WS7 alttext** | `crates/alttext` | Figure detection, decorative classification, description pipeline | — |
 | **WS8 app** | `app/` | Report UI, structure editor, batch dashboard, billing | — |
@@ -30,8 +30,8 @@ The orchestrator fills these from a full scoreboard run, never from an agent's r
 
 ## Machine budget
 
-- At most 4–5 agents compiling at once; each gets its own `CARGO_TARGET_DIR` and
-  `CARGO_BUILD_JOBS=4`.
+- **At most 3 agents compiling at once** (Batchmark is running 3 on the same desktop); each gets
+  its own `CARGO_TARGET_DIR` and `CARGO_BUILD_JOBS=4`.
 - Long judges run under `nice -n 10`, in batches, not around the clock.
 - Delete worktree target dirs after merge; disk fills at this size.
 - WebSearch is shared (~200 calls, ~100/h refill); research stays in the spine, not per agent.
@@ -47,3 +47,16 @@ and records the change in this file's log.
 | 2026-12-02 | 1 | Initial contracts | all |
 | 2026-12-02 | 2 | `TextRun.source_index`: MCID must follow content order, not reading order | pdftext, structgen, pdfobj |
 | 2026-12-02 | 3 | `TextRun.source_count`: one MCID per coalesced run, not per text op | pdftext, pdfobj, pipeline |
+
+## Wave 1 log (2026-12-02)
+
+- WS1 merged (`a80d09b`): Link annotation tagging (7.18.5), `/Lang` validation, real font
+  advances; the two pass→fail fixtures now rebuild to PASS.
+- WS3 merged (`7eb7fae`, `7362677`): tables with TH/TD and Scope/Headers, Lbl/LBody lists,
+  repeated-header artifacts; synthetic docs pass again after the table attributes landed.
+- WS2 merged (`6fb24e5`): grid table detection 20/20, cell text 100%, list items 100%, heading
+  levels 100% on 20 synthetic docs.
+- Corpus: `real-tagged` 205 real California judicial-branch documents (multi-page forms,
+  benchbook material, reports). See `docs/CORPUS.md`; strict UA-1 set is empty and stays a
+  separate row.
+- In flight: WS1b run coalescing (`wave1b-ws1`), WS5 verify rule expansion (`wave1-ws4`).
