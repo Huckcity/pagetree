@@ -154,6 +154,9 @@ fn prune_artifacts(node: &mut StructNode, page: usize, out: &mut [HashSet<Mcid>]
 
 /// Validate a PDF without changing it.
 pub fn check(pdf: &[u8], opts: &Options) -> Result<pagetree_core::report::ValidationReport, Error> {
+    if let Some(report) = pagetree_verify::validate_bytes(pdf, opts.profile) {
+        return Ok(report);
+    }
     let d = PdfDoc::load(pdf)?;
     Ok(pagetree_verify::validate(&d.doc, opts.profile))
 }
