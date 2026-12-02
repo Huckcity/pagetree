@@ -60,7 +60,7 @@ const STANDARD_ROLES: &[&str] = &[
     "Form",
 ];
 
-fn is_standard(role: &str) -> bool {
+pub(crate) fn is_standard(role: &str) -> bool {
     STANDARD_ROLES.contains(&role)
 }
 
@@ -117,7 +117,7 @@ impl<'a> ParentTree<'a> {
     }
 
     /// The structure element at `mcid` in a page or form's ParentTree array.
-    fn elem_at(&self, key: i64, mcid: u32) -> Option<&'a Dict> {
+    pub(crate) fn elem_at(&self, key: i64, mcid: u32) -> Option<&'a Dict> {
         let v = self.entry(key)?;
         let r = self.doc.resolve(v);
         match r {
@@ -376,7 +376,7 @@ impl<'a> Walker<'a> {
     }
 }
 
-fn attr_dicts<'a>(doc: &'a Document, d: &'a Dict) -> Vec<&'a Dict> {
+pub(crate) fn attr_dicts<'a>(doc: &'a Document, d: &'a Dict) -> Vec<&'a Dict> {
     let mut out = Vec::new();
     let Some(a) = d.get("A").map(|o| doc.resolve(o)) else {
         return out;
@@ -393,7 +393,7 @@ fn attr_dicts<'a>(doc: &'a Document, d: &'a Dict) -> Vec<&'a Dict> {
     out
 }
 
-fn class_attr_dicts<'a>(
+pub(crate) fn class_attr_dicts<'a>(
     doc: &'a Document,
     d: &'a Dict,
     class_map: Option<&'a Dict>,
@@ -521,7 +521,7 @@ fn headers_present(doc: &Document, d: &Dict) -> bool {
         .any(|a| a.get("Headers").is_some_and(|o| nonempty_array(doc, o)))
 }
 
-fn elem_has_mcid(doc: &Document, d: &Dict, want: u32) -> bool {
+pub(crate) fn elem_has_mcid(doc: &Document, d: &Dict, want: u32) -> bool {
     let Some(k) = d.get("K") else {
         return false;
     };
