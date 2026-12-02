@@ -6,7 +6,7 @@ use std::process::ExitCode;
 
 fn usage() -> ! {
     eprintln!(
-        "pagetree {}\n\nusage:\n  pagetree check <in.pdf> [--ua2] [--json]\n  pagetree fix <in.pdf> -o <out.pdf> [--ua2] [--json]\n",
+        "pagetree {}\n\nusage:\n  pagetree check <in.pdf> [--ua2] [--json]\n  pagetree fix <in.pdf> -o <out.pdf> [--ua2] [--json] [--rebuild]\n",
         env!("CARGO_PKG_VERSION")
     );
     std::process::exit(2)
@@ -73,6 +73,7 @@ fn main() -> ExitCode {
     let mut output = None;
     let mut ua2 = false;
     let mut json = false;
+    let mut rebuild = false;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -82,6 +83,7 @@ fn main() -> ExitCode {
             }
             "--ua2" => ua2 = true,
             "--json" => json = true,
+            "--rebuild" => rebuild = true,
             other => input = Some(other.to_string()),
         }
         i += 1;
@@ -96,6 +98,7 @@ fn main() -> ExitCode {
     };
     let opts = Options {
         profile: if ua2 { Profile::Ua2 } else { Profile::Ua1 },
+        rebuild_existing_structure: rebuild,
         ..Default::default()
     };
     match cmd.as_str() {

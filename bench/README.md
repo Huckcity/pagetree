@@ -21,7 +21,8 @@ The judges, the corpora and the scoreboard. Nothing here ships in the product bi
 | Corpus | Source | Licence | Use |
 |---|---|---|---|
 | veraPDF-corpus | https://github.com/veraPDF/veraPDF-corpus | CC BY 4.0 | J1/J2 atomic pass/fail files; 141 PDF/UA-1 pass files |
-| sample/ua1 | 20 pass files copied from the corpus | CC BY 4.0 | J8 strip-and-rebuild (real tagged PDFs) |
+| sample/ua1 | 20 pass files copied from the corpus | CC BY 4.0 | J8 on conformance fixtures (atomic, single-purpose files — not real publications) |
+| real-ua1 | 200+ real publications that pass veraPDF UA-1, fetched by URL with licence metadata | varies, recorded per document | J8 on real documents; J1/J7 rates |
 | synthetic | generated HTML → LibreOffice tagged PDF | ours | J5 source-truth structure; J8 on generated docs |
 
 Nothing is redistributed: corpora live under `bench/corpus`, which is gitignored.
@@ -34,7 +35,7 @@ Nothing is redistributed: corpora live under `bench/corpus`, which is gitignored
 | `judge/render.py <a> <b>` | J3 | `{pages, mean, min, per_page}` SSIM at 100 dpi |
 | `judge/text.py <a> <b>` | J4 | `{ratio, equal, chars_a, chars_b}` |
 | `judge/integrity.py <pdf>` | J6 | `{qpdf, gs, ok, problems}` |
-| `judge/structure.py <pdf>` | J8 | strip → fix → truth → `{role_f1, order_tau, exact, verapdf_after}` |
+| `judge/structure.py <pdf>` | J8 | strip → fix → truth → `{role_acc, coverage, order_tau, exact, verapdf_after}` |
 | `crates/bench-tools` | J8 support | `strip`, `truth`, `compare` |
 
 ## Scoreboard

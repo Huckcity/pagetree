@@ -1,6 +1,7 @@
 //! The only crate that wires engines together. Surfaces (CLI, WASM, API) call this.
 
 use pagetree_core::Error;
+use pagetree_core::api::DocumentReader;
 use pagetree_core::ir::{
     AltText, BlockKind, FormField, ImageBlock, Mcid, Options, Page, PageAnalysis, PageIndex,
     Profile, Rotation, StructureTree, TextRun,
@@ -138,9 +139,23 @@ pub fn check(pdf: &[u8], opts: &Options) -> Result<pagetree_core::report::Valida
 pub fn fix(pdf: &[u8], opts: &Options) -> Result<FixOutput, Error> {
     let before_doc = PdfDoc::load(pdf)?;
     let before = pagetree_verify::validate(&before_doc.doc, opts.profile);
+    let page_count = before_doc.doc.pages().len() as u32;
+    // Do no harm: a document that already carries a structure tree is left untouched unless the
+    // caller explicitly asks for a rebuild. Rebuilding a conformant file can only regress it.
+    if before_doc.structure()?.is_some() && !opts.rebuild_existing_structure {
+        return Ok(FixOutput {
+            pdf: pdf.to_vec(),
+            before: before.clone(),
+            after: before,
+            changes: Vec::new(),
+            stats: FixStats {
+                pages: page_count,
+                ..Default::default()
+            },
+        });
+    }
     let mut doc = before_doc.doc;
 
-    let page_count = doc.pages().len() as u32;
     let limit = opts.max_pages.unwrap_or(page_count).min(page_count);
     let mut analyses: Vec<PageAnalysis> = Vec::with_capacity(limit as usize);
     let mut mcid_counts: Vec<u32> = Vec::with_capacity(limit as usize);

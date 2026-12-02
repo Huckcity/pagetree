@@ -35,7 +35,7 @@ HTML
     --outdir "$OUT" "$SRC/doc$n.html" >/dev/null 2>&1
 }
 
-for n in 1 2 3 4 5 6; do
+for n in $(seq 1 20); do
   make_doc "$n" "Synthetic Report $n"
 done
 ls -l "$OUT" | tail -7
