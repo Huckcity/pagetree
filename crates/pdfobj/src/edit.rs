@@ -7,6 +7,7 @@ use crate::content::{self, Op};
 use crate::document::Document;
 use crate::filters;
 use crate::object::{Dict, ObjNum, Object, Stream};
+use crate::text::decode_text_string;
 use pagetree_core::ir::{Mcid, Role, StructChild, StructNode, StructureTree};
 use std::fmt;
 
@@ -264,10 +265,42 @@ pub fn strip_marked_content(doc: &mut Document, index: u32) -> Result<usize, Edi
     Ok(removed)
 }
 
+/// True when `tag` is a syntactically valid RFC 3066 language tag.
+///
+/// `Language-Tag = Primary-subtag *( "-" Subtag )`; the primary subtag is 1–8 ASCII letters and
+/// every following subtag is 1–8 ASCII letters or digits. Tags are case-insensitive, so the
+/// value is not rewritten to a canonical case.
+pub fn valid_lang(tag: &str) -> bool {
+    let mut parts = tag.split('-');
+    let Some(primary) = parts.next() else {
+        return false;
+    };
+    if !(1..=8).contains(&primary.len()) || !primary.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return false;
+    }
+    parts.all(|sub| (1..=8).contains(&sub.len()) && sub.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
+/// Trim and validate one language tag, accepting `_` as a separator. `None` when invalid.
+pub fn normalize_lang(tag: &str) -> Option<String> {
+    let tag = tag.trim().replace('_', "-");
+    valid_lang(&tag).then_some(tag)
+}
+
 /// Set `/Lang` on the catalog.
-pub fn set_lang(doc: &mut Document, lang: &str) {
+///
+/// `lang` may be raw PDF text-string bytes (UTF-16BE/LE or UTF-8, with or without a BOM) or plain
+/// text. Invalid tags are replaced with `en` so a non-conforming value can never be written.
+/// Returns whether the supplied tag was valid.
+pub fn set_lang(doc: &mut Document, lang: impl AsRef<[u8]>) -> bool {
+    let tag = decode_text_string(lang.as_ref());
+    let (tag, ok) = match normalize_lang(&tag) {
+        Some(tag) => (tag, true),
+        None => ("en".to_string(), false),
+    };
     doc.catalog_mut()
-        .set("Lang", Object::String(lang.as_bytes().to_vec()));
+        .set("Lang", Object::String(tag.into_bytes()));
+    ok
 }
 
 /// Set `/ViewerPreferences /DisplayDocTitle true`.
@@ -385,9 +418,75 @@ impl TreeWriter<'_> {
     }
 }
 
+/// Make every direct `/Link` annotation on `page` an indirect object and return the object
+/// numbers in `/Annots` order. Entries whose value is already indirect are kept as they are;
+/// a direct annotation dictionary is replaced by a reference so `/StructParent` and the OBJR can
+/// point at it.
+fn indirect_link_annots(doc: &mut Document, page: ObjNum) -> Vec<ObjNum> {
+    let Some(annots) = doc
+        .get(page)
+        .and_then(|o| o.as_dict())
+        .and_then(|d| d.get("Annots"))
+        .cloned()
+    else {
+        return Vec::new();
+    };
+    let Some(items) = doc.resolve(&annots).as_array().cloned() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut rewritten: Vec<Object> = Vec::with_capacity(items.len());
+    let mut changed = false;
+    for item in items {
+        let is_link = doc
+            .resolve(&item)
+            .as_dict()
+            .is_some_and(|d| d.name("Subtype") == Some(b"Link"));
+        if !is_link {
+            rewritten.push(item);
+            continue;
+        }
+        match item {
+            Object::Ref(r) => {
+                out.push(r);
+                rewritten.push(Object::Ref(r));
+            }
+            Object::Dict(d) => {
+                let r = doc.add(Object::Dict(d));
+                out.push(r);
+                rewritten.push(Object::Ref(r));
+                changed = true;
+            }
+            other => rewritten.push(other),
+        }
+    }
+    if changed && let Some(d) = doc.get_mut(page).and_then(|o| o.as_dict_mut()) {
+        d.set("Annots", Object::Array(rewritten));
+    }
+    out
+}
+
+/// Append a kid to a structure element's `/K`, turning a single kid into an array.
+fn append_kid(doc: &mut Document, elem: ObjNum, kid: ObjNum) {
+    let Some(d) = doc.get_mut(elem).and_then(|o| o.as_dict_mut()) else {
+        return;
+    };
+    let kids = match d.get("K").cloned() {
+        Some(Object::Array(mut v)) => {
+            v.push(Object::Ref(kid));
+            v
+        }
+        Some(v) => vec![v, Object::Ref(kid)],
+        None => vec![Object::Ref(kid)],
+    };
+    d.set("K", Object::Array(kids));
+}
+
 /// Build `/StructTreeRoot` and `/ParentTree` from a tree whose MCID leaves are page-local.
 ///
 /// The tree's MCIDs must have been assigned by [`inject_marked_content`] for the same page.
+/// `/Link` annotations get a `/Link` structure element whose kid is an OBJR, with their own
+/// `/ParentTree` key after the page keys (ISO 14289-1 7.18.5).
 pub fn build_structure_tree(
     doc: &mut Document,
     tree: &StructureTree,
@@ -408,26 +507,56 @@ pub fn build_structure_tree(
         page_of_elem: Vec::new(),
     };
     // One top-level element per page keeps the ParentTree unambiguous.
-    let mut top: Vec<Object> = Vec::new();
+    let mut top: Vec<ObjNum> = Vec::new();
     for (page, _) in page_mcid_counts.iter().enumerate() {
         let page_node = match tree.root.children.get(page) {
             Some(StructChild::Node(n)) => n.clone(),
             _ => StructNode::new(page as u32, Role::Sect),
         };
-        let r = tw.elem(&page_node, root_num, page as u32);
-        top.push(Object::Ref(r));
+        top.push(tw.elem(&page_node, root_num, page as u32));
     }
-    let parent_arrays: Vec<Object> = tw
-        .parents
-        .iter()
-        .map(|v| Object::Array(v.iter().map(|n| Object::Ref(*n)).collect()))
+    let parent_arrays: Vec<Object> = (0..pages.len())
+        .map(|page| {
+            let kids = tw
+                .parents
+                .get(page)
+                .map(|v| v.iter().map(|n| Object::Ref(*n)).collect())
+                .unwrap_or_default();
+            Object::Array(kids)
+        })
         .collect();
     let doc = tw.doc;
-    // ParentTree number tree: Nums [pageIndex array ...]
+    // ParentTree number tree: Nums [pageIndex array ...], then one key per Link annotation.
     let mut nums: Vec<Object> = Vec::new();
     for (i, arr) in parent_arrays.into_iter().enumerate() {
         nums.push(Object::Int(i as i64));
         nums.push(arr);
+    }
+    let mut next_key = pages.len() as i64;
+    for (page_index, &page_num) in pages.iter().enumerate() {
+        let Some(&top_elem) = top.get(page_index) else {
+            continue;
+        };
+        for annot in indirect_link_annots(doc, page_num) {
+            let mut objr = Dict::new();
+            objr.set("Type", Object::Name(b"OBJR".to_vec()));
+            objr.set("Obj", Object::Ref(annot));
+            objr.set("Pg", Object::Ref(page_num));
+            let mut elem = Dict::new();
+            elem.set("Type", Object::Name(b"StructElem".to_vec()));
+            elem.set("S", Object::Name(b"Link".to_vec()));
+            elem.set("P", Object::Ref(top_elem));
+            elem.set("Pg", Object::Ref(page_num));
+            elem.set("K", Object::Array(vec![Object::Dict(objr)]));
+            let elem_num = doc.add(Object::Dict(elem));
+            if let Some(a) = doc.get_mut(annot).and_then(|o| o.as_dict_mut()) {
+                a.set("StructParent", Object::Int(next_key));
+            }
+            append_kid(doc, top_elem, elem_num);
+            nums.push(Object::Int(next_key));
+            nums.push(Object::Ref(elem_num));
+            next_key += 1;
+        }
     }
     let mut pt = Dict::new();
     pt.set("Nums", Object::Array(nums));
@@ -435,12 +564,12 @@ pub fn build_structure_tree(
     // StructTreeRoot
     let mut root = Dict::new();
     root.set("Type", Object::Name(b"StructTreeRoot".to_vec()));
-    root.set("K", Object::Array(top));
-    root.set("ParentTree", Object::Ref(pt_num));
     root.set(
-        "ParentTreeNextKey",
-        Object::Int(page_mcid_counts.len() as i64),
+        "K",
+        Object::Array(top.into_iter().map(Object::Ref).collect()),
     );
+    root.set("ParentTree", Object::Ref(pt_num));
+    root.set("ParentTreeNextKey", Object::Int(next_key));
     if let Some(o) = doc.get_mut(root_num).and_then(|o| o.as_dict_mut()) {
         *o = root;
     }
@@ -472,4 +601,225 @@ pub fn strip_structure(doc: &mut Document) -> Result<usize, EditError> {
 /// Page count, for callers that only have bytes.
 pub fn page_count(doc: &Document) -> usize {
     doc.pages().len()
+}
+
+/// A one-page document with an uncompressed content stream and a Helvetica font. Test-only.
+#[cfg(test)]
+pub(crate) fn test_doc_with_content(content: &[u8]) -> Document {
+    use std::collections::BTreeMap;
+    let mut doc = Document {
+        version: "1.7".into(),
+        ..Default::default()
+    };
+    let mut objects = BTreeMap::new();
+    let mut catalog = Dict::new();
+    catalog.set("Type", Object::Name(b"Catalog".to_vec()));
+    catalog.set("Pages", Object::Ref(2));
+    objects.insert(1, Object::Dict(catalog));
+    let mut pages = Dict::new();
+    pages.set("Type", Object::Name(b"Pages".to_vec()));
+    pages.set("Kids", Object::Array(vec![Object::Ref(3)]));
+    pages.set("Count", Object::Int(1));
+    objects.insert(2, Object::Dict(pages));
+    let mut page = Dict::new();
+    page.set("Type", Object::Name(b"Page".to_vec()));
+    page.set("Parent", Object::Ref(2));
+    page.set(
+        "MediaBox",
+        Object::Array(vec![0.into(), 0.into(), 612.into(), 792.into()]),
+    );
+    page.set("Contents", Object::Ref(4));
+    let mut fonts = Dict::new();
+    fonts.set("F1", Object::Ref(5));
+    let mut resources = Dict::new();
+    resources.set("Font", Object::Dict(fonts));
+    page.set("Resources", Object::Dict(resources));
+    objects.insert(3, Object::Dict(page));
+    let mut content_dict = Dict::new();
+    content_dict.set("Length", Object::Int(content.len() as i64));
+    objects.insert(
+        4,
+        Object::Stream(Stream {
+            dict: content_dict,
+            data: content.to_vec(),
+        }),
+    );
+    let mut font = Dict::new();
+    font.set("Type", Object::Name(b"Font".to_vec()));
+    font.set("Subtype", Object::Name(b"Type1".to_vec()));
+    font.set("BaseFont", Object::Name(b"Helvetica".to_vec()));
+    objects.insert(5, Object::Dict(font));
+    doc.objects = objects;
+    doc.next_num = 6;
+    doc.trailer.set("Root", Object::Ref(1));
+    doc
+}
+
+/// A `/Document` root with one `/H1` page element containing MCID 0. Test-only.
+#[cfg(test)]
+pub(crate) fn test_heading_tree() -> StructureTree {
+    let mut root = StructNode::new(0, Role::Document);
+    let mut heading = StructNode::new(1, Role::H1);
+    heading.children.push(StructChild::Mcid(0));
+    root.children.push(StructChild::Node(heading));
+    StructureTree { root }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page_with_link() -> (Document, ObjNum, ObjNum) {
+        let mut doc = test_doc_with_content(b"BT /F1 12 Tf 72 700 Td (Hi) Tj ET");
+        let mut annot = Dict::new();
+        annot.set("Type", Object::Name(b"Annot".to_vec()));
+        annot.set("Subtype", Object::Name(b"Link".to_vec()));
+        annot.set(
+            "Rect",
+            Object::Array(vec![72.into(), 698.into(), 92.into(), 712.into()]),
+        );
+        let annot_num = doc.add(Object::Dict(annot));
+        let page = doc.pages()[0];
+        if let Some(d) = doc.get_mut(page).and_then(|o| o.as_dict_mut()) {
+            d.set("Annots", Object::Array(vec![Object::Ref(annot_num)]));
+        }
+        (doc, page, annot_num)
+    }
+
+    #[test]
+    fn link_annotation_gets_own_parent_tree_key() {
+        let (mut doc, page, annot) = page_with_link();
+        build_structure_tree(&mut doc, &test_heading_tree(), &[1]).unwrap();
+
+        let root_ref = doc
+            .catalog()
+            .get("StructTreeRoot")
+            .and_then(|o| o.as_ref())
+            .unwrap();
+        let root = doc.get(root_ref).and_then(|o| o.as_dict()).unwrap();
+        assert_eq!(
+            root.get("ParentTreeNextKey").and_then(|o| o.as_i64()),
+            Some(2)
+        );
+        let top = root.get("K").and_then(|o| o.as_array()).unwrap();
+        assert_eq!(top.len(), 1);
+        let top_ref = top[0].as_ref().unwrap();
+        let top_dict = doc.get(top_ref).and_then(|o| o.as_dict()).unwrap();
+        let kids = top_dict.get("K").and_then(|o| o.as_array()).unwrap();
+        assert_eq!(kids[0].as_i64(), Some(0));
+        let link_ref = kids[1].as_ref().unwrap();
+        let link = doc.get(link_ref).and_then(|o| o.as_dict()).unwrap();
+        assert_eq!(link.name("S"), Some(b"Link".as_slice()));
+        assert_eq!(link.get("P").and_then(|o| o.as_ref()), Some(top_ref));
+        assert_eq!(link.get("Pg").and_then(|o| o.as_ref()), Some(page));
+        let objr = link
+            .get("K")
+            .and_then(|o| o.as_array())
+            .and_then(|a| a.first())
+            .and_then(|o| o.as_dict())
+            .unwrap();
+        assert_eq!(objr.name("Type"), Some(b"OBJR".as_slice()));
+        assert_eq!(objr.get("Obj").and_then(|o| o.as_ref()), Some(annot));
+        assert_eq!(objr.get("Pg").and_then(|o| o.as_ref()), Some(page));
+
+        let annot_dict = doc.get(annot).and_then(|o| o.as_dict()).unwrap();
+        assert_eq!(
+            annot_dict.get("StructParent").and_then(|o| o.as_i64()),
+            Some(1)
+        );
+        let page_dict = doc.get(page).and_then(|o| o.as_dict()).unwrap();
+        assert_eq!(
+            page_dict.get("StructParents").and_then(|o| o.as_i64()),
+            Some(0)
+        );
+
+        let pt = root
+            .get("ParentTree")
+            .map(|o| doc.resolve(o))
+            .and_then(|o| o.as_dict())
+            .unwrap();
+        let nums = pt.get("Nums").and_then(|o| o.as_array()).unwrap();
+        assert_eq!(nums.len(), 4);
+        assert_eq!(nums[0].as_i64(), Some(0));
+        let page_parents = doc.resolve(&nums[1]).as_array().unwrap();
+        assert_eq!(page_parents[0].as_ref(), Some(top_ref));
+        assert_eq!(nums[2].as_i64(), Some(1));
+        assert_eq!(nums[3].as_ref(), Some(link_ref));
+    }
+
+    #[test]
+    fn direct_link_annotation_becomes_indirect() {
+        let mut doc = test_doc_with_content(b"BT /F1 12 Tf 72 700 Td (Hi) Tj ET");
+        let page = doc.pages()[0];
+        let mut annot = Dict::new();
+        annot.set("Type", Object::Name(b"Annot".to_vec()));
+        annot.set("Subtype", Object::Name(b"Link".to_vec()));
+        if let Some(d) = doc.get_mut(page).and_then(|o| o.as_dict_mut()) {
+            d.set("Annots", Object::Array(vec![Object::Dict(annot)]));
+        }
+        build_structure_tree(&mut doc, &test_heading_tree(), &[1]).unwrap();
+        let page_dict = doc.get(page).and_then(|o| o.as_dict()).unwrap();
+        let annot_ref = page_dict
+            .get("Annots")
+            .and_then(|o| o.as_array())
+            .and_then(|a| a.first())
+            .and_then(|o| o.as_ref())
+            .unwrap();
+        let annot_dict = doc.get(annot_ref).and_then(|o| o.as_dict()).unwrap();
+        assert_eq!(
+            annot_dict.get("StructParent").and_then(|o| o.as_i64()),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn lang_tags_follow_rfc_3066() {
+        for ok in [
+            "en",
+            "en-US",
+            "EN-US",
+            "portugue-pt",
+            "nl-1234abcd",
+            "zh-Hant",
+            "x-private",
+        ] {
+            assert!(valid_lang(ok), "{ok} should be valid");
+        }
+        for bad in [
+            "",
+            "-pt",
+            "1-pt",
+            "portugues-pt",
+            "nl-1234abcde",
+            "en--US",
+            "en-",
+            "en_US",
+            "pt-\u{041f}\u{0422}",
+            " en",
+        ] {
+            assert!(!valid_lang(bad), "{bad} should be invalid");
+        }
+    }
+
+    #[test]
+    fn set_lang_decodes_and_normalises() {
+        let mut doc = test_doc_with_content(b"BT /F1 12 Tf 72 700 Td (Hi) Tj ET");
+        assert!(set_lang(&mut doc, "EN-US"));
+        assert_eq!(
+            doc.catalog().get("Lang").and_then(|o| o.as_string()),
+            Some(b"EN-US".as_slice())
+        );
+        let utf16: &[u8] = &[0xFE, 0xFF, 0x00, 0x65, 0x00, 0x6E];
+        assert!(set_lang(&mut doc, utf16));
+        assert_eq!(
+            doc.catalog().get("Lang").and_then(|o| o.as_string()),
+            Some(b"en".as_slice())
+        );
+        assert!(!set_lang(&mut doc, "1-pt"));
+        assert_eq!(
+            doc.catalog().get("Lang").and_then(|o| o.as_string()),
+            Some(b"en".as_slice())
+        );
+        assert!(normalize_lang(" pt_BR ").is_some_and(|t| t == "pt-BR"));
+    }
 }

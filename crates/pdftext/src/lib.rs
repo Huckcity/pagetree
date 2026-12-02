@@ -9,11 +9,182 @@ use pagetree_pdfobj::fonts::encoding;
 use pagetree_pdfobj::{Dict, Object, filters};
 use std::collections::HashMap;
 
+#[derive(Clone, Debug, Default)]
+struct FontWidths {
+    /// Simple font: character code of the first entry in `/Widths`.
+    first_char: u32,
+    /// Simple font: `/Widths`, in 1/1000 em.
+    widths: Vec<f64>,
+    /// Simple font: `/FontDescriptor /MissingWidth`, then 500, in 1/1000 em.
+    missing: f64,
+    /// Type0: `/DescendantFonts[0] /DW`, in 1/1000 em.
+    default: f64,
+    /// Type0: CID -> width from `/DescendantFonts[0] /W`, in 1/1000 em.
+    cids: HashMap<u32, f64>,
+}
+
 #[derive(Clone, Debug)]
 struct FontInfo {
     two_byte: bool,
     to_unicode: Option<CMap>,
     encoding: Option<&'static [&'static str; 256]>,
+    /// Type0 `/Encoding` CMap when embedded (character code -> CID).
+    cid_map: Option<CMap>,
+    widths: FontWidths,
+}
+
+impl FontInfo {
+    /// Width of one character code in 1/1000 em.
+    fn width(&self, code: u32, nbytes: usize) -> f64 {
+        if self.two_byte {
+            let cid = self
+                .cid_map
+                .as_ref()
+                .and_then(|c| c.cid(code, nbytes))
+                .unwrap_or(code);
+            self.widths
+                .cids
+                .get(&cid)
+                .copied()
+                .unwrap_or(self.widths.default)
+        } else {
+            let index = i64::from(code) - i64::from(self.widths.first_char);
+            if index >= 0
+                && let Some(w) = self.widths.widths.get(index as usize)
+            {
+                *w
+            } else {
+                self.widths.missing
+            }
+        }
+    }
+
+    /// Split a shown string into character codes.
+    fn codes(&self, bytes: &[u8]) -> Vec<(u32, usize)> {
+        if !self.two_byte {
+            return bytes.iter().map(|&b| (u32::from(b), 1)).collect();
+        }
+        if let Some(c) = &self.to_unicode {
+            return c.codes(bytes);
+        }
+        if let Some(c) = &self.cid_map {
+            return c.codes(bytes);
+        }
+        bytes
+            .chunks(2)
+            .map(|c| {
+                let v = if c.len() == 2 {
+                    u32::from(c[0]) << 8 | u32::from(c[1])
+                } else {
+                    u32::from(c[0])
+                };
+                (v, c.len())
+            })
+            .collect()
+    }
+}
+
+fn simple_widths(doc: &Document, fd: &Dict) -> FontWidths {
+    let first_char = fd
+        .get("FirstChar")
+        .map(|o| doc.resolve(o))
+        .and_then(|o| o.as_i64())
+        .unwrap_or(0)
+        .max(0) as u32;
+    let widths = fd
+        .get("Widths")
+        .map(|o| doc.resolve(o))
+        .and_then(|o| o.as_array())
+        .map(|a| {
+            a.iter()
+                .map(|o| doc.resolve(o).as_f64().unwrap_or(0.0))
+                .collect()
+        })
+        .unwrap_or_default();
+    let missing = fd
+        .get("FontDescriptor")
+        .map(|o| doc.resolve(o))
+        .and_then(|o| o.as_dict())
+        .and_then(|d| d.get("MissingWidth"))
+        .map(|o| doc.resolve(o))
+        .and_then(|o| o.as_f64())
+        .unwrap_or(500.0);
+    FontWidths {
+        first_char,
+        widths,
+        missing,
+        ..Default::default()
+    }
+}
+
+fn type0_widths(doc: &Document, fd: &Dict) -> FontWidths {
+    let mut out = FontWidths {
+        default: 1000.0,
+        ..Default::default()
+    };
+    let Some(cid_font) = fd
+        .get("DescendantFonts")
+        .map(|o| doc.resolve(o))
+        .and_then(|o| o.as_array())
+        .and_then(|a| a.first())
+        .map(|o| doc.resolve(o))
+        .and_then(|o| o.as_dict())
+    else {
+        return out;
+    };
+    if let Some(dw) = cid_font
+        .get("DW")
+        .map(|o| doc.resolve(o))
+        .and_then(|o| o.as_f64())
+    {
+        out.default = dw;
+    }
+    let Some(w) = cid_font
+        .get("W")
+        .map(|o| doc.resolve(o))
+        .and_then(|o| o.as_array())
+    else {
+        return out;
+    };
+    let mut i = 0;
+    while i < w.len() {
+        let Some(first) = doc.resolve(&w[i]).as_i64().filter(|v| *v >= 0) else {
+            i += 1;
+            continue;
+        };
+        let first = first as u32;
+        let next = w.get(i + 1).map(|o| doc.resolve(o));
+        if let Some(widths) = next.and_then(|o| o.as_array()) {
+            for (k, value) in widths.iter().enumerate() {
+                if let Some(width) = doc.resolve(value).as_f64() {
+                    out.cids.insert(first.saturating_add(k as u32), width);
+                }
+            }
+            i += 2;
+            continue;
+        }
+        let Some(last) = next.and_then(|o| o.as_i64()) else {
+            i += 1;
+            continue;
+        };
+        if last < i64::from(first) || last - i64::from(first) > 0xFFFF {
+            i += 3;
+            continue;
+        }
+        let Some(width) = w
+            .get(i + 2)
+            .map(|o| doc.resolve(o))
+            .and_then(|o| o.as_f64())
+        else {
+            i += 1;
+            continue;
+        };
+        for code in first..=last as u32 {
+            out.cids.insert(code, width);
+        }
+        i += 3;
+    }
+    out
 }
 
 fn font_map(doc: &Document, page: &Dict) -> HashMap<Vec<u8>, FontInfo> {
@@ -54,39 +225,46 @@ fn font_map(doc: &Document, page: &Dict) -> HashMap<Vec<u8>, FontInfo> {
                     _ => None,
                 })
         };
+        let cid_map = if two_byte {
+            fd.get("Encoding")
+                .map(|o| doc.resolve(o))
+                .and_then(|o| o.as_stream())
+                .and_then(filters::decode_full)
+                .map(|b| CMap::parse(&b))
+        } else {
+            None
+        };
+        let widths = if two_byte {
+            type0_widths(doc, fd)
+        } else {
+            simple_widths(doc, fd)
+        };
         out.insert(
             name.clone(),
             FontInfo {
                 two_byte,
                 to_unicode,
                 encoding,
+                cid_map,
+                widths,
             },
         );
     }
     out
 }
 
-fn decode(font: Option<&FontInfo>, bytes: &[u8]) -> String {
+/// Decode one shown string and return its text and glyph advance in em units
+/// (sum of character widths / 1000).
+fn decode_measured(font: Option<&FontInfo>, bytes: &[u8]) -> (String, f64) {
     let Some(font) = font else {
-        return bytes.iter().map(|&b| b as char).collect();
+        let text = bytes.iter().map(|&b| b as char).collect();
+        return (text, bytes.len() as f64 * 0.5);
     };
     let mut s = String::new();
+    let mut em = 0.0f64;
     if font.two_byte {
-        let codes = match &font.to_unicode {
-            Some(c) => c.codes(bytes),
-            None => bytes
-                .chunks(2)
-                .map(|c| {
-                    let v = if c.len() == 2 {
-                        u32::from(c[0]) << 8 | u32::from(c[1])
-                    } else {
-                        u32::from(c[0])
-                    };
-                    (v, c.len())
-                })
-                .collect(),
-        };
-        for (code, _) in codes {
+        for (code, nbytes) in font.codes(bytes) {
+            em += font.width(code, nbytes) / 1000.0;
             if let Some(t) = font.to_unicode.as_ref().and_then(|c| c.bf.get(&code)) {
                 s.push_str(t);
             } else {
@@ -95,6 +273,7 @@ fn decode(font: Option<&FontInfo>, bytes: &[u8]) -> String {
         }
     } else {
         for &b in bytes {
+            em += font.width(u32::from(b), 1) / 1000.0;
             if let Some(t) = font
                 .to_unicode
                 .as_ref()
@@ -116,7 +295,11 @@ fn decode(font: Option<&FontInfo>, bytes: &[u8]) -> String {
             s.push(b as char);
         }
     }
-    s
+    (s, em)
+}
+
+fn decode(font: Option<&FontInfo>, bytes: &[u8]) -> String {
+    decode_measured(font, bytes).0
 }
 
 fn nums(op: &Op) -> Vec<f64> {
@@ -227,43 +410,52 @@ pub fn extract(doc: &Document, page_index: u32) -> Result<Vec<TextRun>, Error> {
             continue;
         }
         let mut text = String::new();
+        let mut em_advance = 0.0f64;
         if op.is("TJ") {
             if let Some(Object::Array(items)) = op.args.first() {
                 for it in items {
-                    if let Object::String(b) = it {
-                        text.push_str(&decode(fonts.get(&font_name), b));
+                    match it {
+                        Object::String(b) => {
+                            let (t, em) = decode_measured(fonts.get(&font_name), b);
+                            text.push_str(&t);
+                            em_advance += em;
+                        }
+                        Object::Int(_) | Object::Real(_) => {
+                            em_advance -= it.as_f64().unwrap_or(0.0) / 1000.0;
+                        }
+                        _ => {}
                     }
                 }
             }
         } else if let Some(b) = text_of(op) {
-            text = decode(fonts.get(&font_name), b);
-        }
-        if text.is_empty() {
-            source_index += 1;
-            continue;
+            let (t, em) = decode_measured(fonts.get(&font_name), b);
+            text = t;
+            em_advance = em;
         }
         let scale = (tm[0] * tm[0] + tm[1] * tm[1]).sqrt().max(0.0001);
         let size = (font_size * scale).max(0.1);
-        let width = text.chars().count() as f64 * size * 0.5;
+        let advance = (em_advance * font_size * scale).max(0.0);
         let x = tm[4];
         let y = tm[5];
-        runs.push(TextRun {
-            text,
-            bbox: Rect::new(x, y - size * 0.2, x + width, y + size * 0.8),
-            origin: Point { x, y },
-            font_name: String::from_utf8_lossy(&font_name).into_owned(),
-            font_size: size,
-            bold: false,
-            italic: false,
-            color: [0.0, 0.0, 0.0],
-            mcid: Some(source_index),
-            advance: width,
-            source_index,
-        });
+        if !text.is_empty() {
+            runs.push(TextRun {
+                text,
+                bbox: Rect::new(x, y - size * 0.2, x + advance, y + size * 0.8),
+                origin: Point { x, y },
+                font_name: String::from_utf8_lossy(&font_name).into_owned(),
+                font_size: size,
+                bold: false,
+                italic: false,
+                color: [0.0, 0.0, 0.0],
+                mcid: Some(source_index),
+                advance,
+                source_index,
+            });
+        }
         source_index += 1;
         // Advance along the text x-axis.
-        tm[4] += width * tm[0] / scale;
-        tm[5] += width * tm[1] / scale;
+        tm[4] += advance * tm[0] / scale;
+        tm[5] += advance * tm[1] / scale;
     }
     Ok(runs)
 }
@@ -514,4 +706,113 @@ pub fn mcid_texts(doc: &Document, page_index: u32) -> Result<Vec<(u32, String)>,
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pagetree_pdfobj::Stream;
+    use std::collections::BTreeMap;
+
+    fn doc_with_font(font: Dict, content: &[u8]) -> Document {
+        let mut doc = Document {
+            version: "1.7".into(),
+            ..Default::default()
+        };
+        let mut objects = BTreeMap::new();
+        let mut catalog = Dict::new();
+        catalog.set("Type", Object::Name(b"Catalog".to_vec()));
+        catalog.set("Pages", Object::Ref(2));
+        objects.insert(1, Object::Dict(catalog));
+        let mut pages = Dict::new();
+        pages.set("Type", Object::Name(b"Pages".to_vec()));
+        pages.set("Kids", Object::Array(vec![Object::Ref(3)]));
+        pages.set("Count", Object::Int(1));
+        objects.insert(2, Object::Dict(pages));
+        let mut page = Dict::new();
+        page.set("Type", Object::Name(b"Page".to_vec()));
+        page.set("Parent", Object::Ref(2));
+        page.set(
+            "MediaBox",
+            Object::Array(vec![0.into(), 0.into(), 612.into(), 792.into()]),
+        );
+        page.set("Contents", Object::Ref(4));
+        let mut fonts = Dict::new();
+        fonts.set("F1", Object::Ref(5));
+        let mut resources = Dict::new();
+        resources.set("Font", Object::Dict(fonts));
+        page.set("Resources", Object::Dict(resources));
+        objects.insert(3, Object::Dict(page));
+        let mut content_dict = Dict::new();
+        content_dict.set("Length", Object::Int(content.len() as i64));
+        objects.insert(
+            4,
+            Object::Stream(Stream {
+                dict: content_dict,
+                data: content.to_vec(),
+            }),
+        );
+        objects.insert(5, Object::Dict(font));
+        doc.objects = objects;
+        doc.next_num = 6;
+        doc.trailer.set("Root", Object::Ref(1));
+        doc
+    }
+
+    #[test]
+    fn simple_font_widths_drive_advance() {
+        let mut font = Dict::new();
+        font.set("Type", Object::Name(b"Font".to_vec()));
+        font.set("Subtype", Object::Name(b"Type1".to_vec()));
+        font.set("BaseFont", Object::Name(b"Helvetica".to_vec()));
+        font.set("FirstChar", Object::Int(65));
+        font.set(
+            "Widths",
+            Object::Array(vec![Object::Int(600), Object::Int(700)]),
+        );
+        let mut descriptor = Dict::new();
+        descriptor.set("Type", Object::Name(b"FontDescriptor".to_vec()));
+        descriptor.set("MissingWidth", Object::Int(250));
+        font.set("FontDescriptor", Object::Dict(descriptor));
+        let doc = doc_with_font(font, b"BT /F1 10 Tf 100 700 Td (ABC) Tj ET");
+        let runs = extract(&doc, 0).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].text, "ABC");
+        // A=600, B=700, C=MissingWidth 250, at 10pt: 15.5 user-space units.
+        assert!((runs[0].advance - 15.5).abs() < 1e-9, "{}", runs[0].advance);
+        assert!((runs[0].bbox.x1 - 115.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn type0_widths_drive_advance() {
+        let mut cid_font = Dict::new();
+        cid_font.set("Type", Object::Name(b"Font".to_vec()));
+        cid_font.set("Subtype", Object::Name(b"CIDFontType2".to_vec()));
+        cid_font.set("DW", Object::Int(1000));
+        cid_font.set(
+            "W",
+            Object::Array(vec![
+                Object::Int(65),
+                Object::Array(vec![Object::Int(500), Object::Int(600)]),
+                Object::Int(67),
+                Object::Int(68),
+                Object::Int(700),
+            ]),
+        );
+        let mut font = Dict::new();
+        font.set("Type", Object::Name(b"Font".to_vec()));
+        font.set("Subtype", Object::Name(b"Type0".to_vec()));
+        font.set("BaseFont", Object::Name(b"Test".to_vec()));
+        font.set("Encoding", Object::Name(b"Identity-H".to_vec()));
+        font.set(
+            "DescendantFonts",
+            Object::Array(vec![Object::Dict(cid_font)]),
+        );
+        let doc = doc_with_font(font, b"BT /F1 10 Tf 200 700 Td <0041004200430044> Tj ET");
+        let runs = extract(&doc, 0).unwrap();
+        assert_eq!(runs.len(), 1);
+        // CIDs 65,66 = 500,600; 67,68 = 700; at 10pt: 5 + 6 + 7 + 7 = 25 units.
+        assert!((runs[0].advance - 25.0).abs() < 1e-9, "{}", runs[0].advance);
+        assert!((runs[0].bbox.x1 - 225.0).abs() < 1e-9);
+    }
 }
