@@ -390,9 +390,20 @@ pub fn inject_marked_content(
             out.push(Op::new("EMC", Vec::new()));
             tagged += seen;
             run += 1;
+        } else if cleaned[i].is("BDC") || cleaned[i].is("BMC") || cleaned[i].is("EMC") {
+            // Preserved marked-content operators (such as optional-content /OC sequences)
+            // must stay outside our /Artifact wrapper so /Artifact BDC ... EMC stays
+            // strictly balanced and never leaks over subsequent tagged runs (ISO 14289-1 7.1-2).
+            out.push(cleaned[i].clone());
+            i += 1;
         } else {
             let start = i;
-            while i < cleaned.len() && !is_text_op(&cleaned[i]) {
+            while i < cleaned.len()
+                && !is_text_op(&cleaned[i])
+                && !cleaned[i].is("BDC")
+                && !cleaned[i].is("BMC")
+                && !cleaned[i].is("EMC")
+            {
                 i += 1;
             }
             out.push(Op::new(
@@ -1608,6 +1619,36 @@ mod tests {
         assert!(ops[start + 2].is("Tj"));
         assert!(ops[start + 3].is("Tj"));
         assert!(ops[start + 4].is("EMC"));
+    }
+
+    #[test]
+    fn oc_bdc_stays_outside_artifact_wrapper() {
+        let mut doc =
+            test_doc_with_content(b"BT /F1 12 Tf /OC /MC0 BDC 72 700 Td (Hello) Tj EMC ET");
+        inject_marked_content(&mut doc, 0, &[McidSpec::Tagged(0)], &[1]).unwrap();
+        let content = page_content(&doc, 0).unwrap();
+        let ops = content::parse(&content);
+        let mut stack: Vec<&str> = Vec::new();
+        for op in &ops {
+            if op.is("BDC") || op.is("BMC") {
+                let tag = op
+                    .args
+                    .first()
+                    .and_then(|o| o.as_name())
+                    .and_then(|n| std::str::from_utf8(n).ok())
+                    .unwrap_or("");
+                if tag == "P" {
+                    assert!(
+                        !stack.contains(&"Artifact"),
+                        "tagged /P nested inside /Artifact: stack={stack:?}"
+                    );
+                }
+                stack.push(tag);
+            } else if op.is("EMC") {
+                assert!(stack.pop().is_some(), "unmatched EMC");
+            }
+        }
+        assert!(stack.is_empty(), "unclosed BDCs: {stack:?}");
     }
 
     #[test]
