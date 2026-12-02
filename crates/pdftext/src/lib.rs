@@ -332,8 +332,10 @@ fn translate(m: [f64; 6], tx: f64, ty: f64) -> [f64; 6] {
     ]
 }
 
-/// All text runs on a page, in content-stream order. `source_index` equals the index of the
-/// text-showing operation, which is also the MCID Pagetree writes for it.
+/// All text runs on a page, in content-stream order. Consecutive text-showing operations that
+/// continue the same styled text at the same baseline are coalesced into one run; `source_index`
+/// is the run's ordinal, which is also the MCID Pagetree writes for the whole run, and
+/// `source_count` is the number of operations it covers.
 pub fn extract(doc: &Document, page_index: u32) -> Result<Vec<TextRun>, Error> {
     let pages = doc.pages();
     let Some(page_num) = pages.get(page_index as usize).copied() else {
@@ -348,13 +350,18 @@ pub fn extract(doc: &Document, page_index: u32) -> Result<Vec<TextRun>, Error> {
         message: e.to_string(),
     })?;
     let ops = content::parse(&raw);
-    let mut runs = Vec::new();
+    let mut runs: Vec<TextRun> = Vec::new();
     let mut font_name: Vec<u8> = Vec::new();
     let mut font_size = 12.0f64;
     let mut tm = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
     let mut tlm = tm;
     let mut leading = 0.0f64;
-    let mut source_index = 0u32;
+    // State of the run a further text operation could extend.
+    let mut run_open = false;
+    let mut run_font: Vec<u8> = Vec::new();
+    let mut run_size = 0.0f64;
+    let mut last_y = 0.0f64;
+    let mut last_end_x = 0.0f64;
     for op in &ops {
         match op.op.as_slice() {
             b"Tf" => {
@@ -407,6 +414,11 @@ pub fn extract(doc: &Document, page_index: u32) -> Result<Vec<TextRun>, Error> {
         }
         let is_text = op.is("Tj") || op.is("TJ") || op.is("'") || op.is("\"");
         if !is_text {
+            // A run is one marked-content sequence: marked-content operators inside it would
+            // have to be nested, so they end it.
+            if op.is("BDC") || op.is("BMC") || op.is("EMC") {
+                run_open = false;
+            }
             continue;
         }
         let mut text = String::new();
@@ -437,41 +449,44 @@ pub fn extract(doc: &Document, page_index: u32) -> Result<Vec<TextRun>, Error> {
         let advance = (em_advance * font_size * scale).max(0.0);
         let x = tm[4];
         let y = tm[5];
-        if !text.is_empty() {
+        let bbox = Rect::new(x, y - size * 0.2, x + advance, y + size * 0.8);
+        let continues = run_open
+            && font_name == run_font
+            && (size - run_size).abs() <= 0.01
+            && (y - last_y).abs() <= 0.2 * size
+            && (x - last_end_x).abs() <= 0.25 * size;
+        if continues && let Some(run) = runs.last_mut() {
+            run.text.push_str(&text);
+            run.advance += advance;
+            run.bbox = run.bbox.union(&bbox);
+            run.source_count += 1;
+        } else {
+            let ordinal = runs.len() as u32;
             runs.push(TextRun {
                 text,
-                bbox: Rect::new(x, y - size * 0.2, x + advance, y + size * 0.8),
+                bbox,
                 origin: Point { x, y },
                 font_name: String::from_utf8_lossy(&font_name).into_owned(),
                 font_size: size,
                 bold: false,
                 italic: false,
                 color: [0.0, 0.0, 0.0],
-                mcid: Some(source_index),
+                mcid: Some(ordinal),
                 advance,
-                source_index,
+                source_index: ordinal,
                 source_count: 1,
             });
+            run_font = font_name.clone();
+            run_size = size;
+            run_open = true;
         }
-        source_index += 1;
+        last_y = y;
+        last_end_x = x + advance * tm[0] / scale;
         // Advance along the text x-axis.
-        tm[4] += advance * tm[0] / scale;
-        tm[5] += advance * tm[1] / scale;
+        tm[4] = last_end_x;
+        tm[5] = y + advance * tm[1] / scale;
     }
     Ok(runs)
-}
-
-/// Number of text-showing operations on a page. This is the MCID space Pagetree writes.
-pub fn text_op_count(doc: &Document, page_index: u32) -> Result<u32, Error> {
-    let raw = pagetree_pdfobj::edit::page_content(doc, page_index).map_err(|e| Error::Parse {
-        offset: 0,
-        message: e.to_string(),
-    })?;
-    let n = content::parse(&raw)
-        .iter()
-        .filter(|op| op.is("Tj") || op.is("TJ") || op.is("'") || op.is("\""))
-        .count();
-    Ok(n as u32)
 }
 
 /// Images drawn with `Do` on a page, in content order. The bbox is the page box until the
@@ -758,6 +773,65 @@ mod tests {
         doc.next_num = 6;
         doc.trailer.set("Root", Object::Ref(1));
         doc
+    }
+
+    fn fixed_width_font() -> Dict {
+        let mut font = Dict::new();
+        font.set("Type", Object::Name(b"Font".to_vec()));
+        font.set("Subtype", Object::Name(b"Type1".to_vec()));
+        font.set("BaseFont", Object::Name(b"Helvetica".to_vec()));
+        font.set("FirstChar", Object::Int(65));
+        font.set("Widths", Object::Array(vec![Object::Int(500); 26]));
+        font
+    }
+
+    #[test]
+    fn glyph_level_ops_coalesce_into_one_run() {
+        let doc = doc_with_font(
+            fixed_width_font(),
+            b"BT /F1 10 Tf 100 700 Td (A) Tj (B) Tj (C) Tj ET",
+        );
+        let runs = extract(&doc, 0).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].text, "ABC");
+        assert_eq!(runs[0].source_count, 3);
+        assert_eq!(runs[0].source_index, 0);
+        assert_eq!(runs[0].mcid, Some(0));
+        // 500 em-units per glyph at 10pt: 5, 5, 5.
+        assert!((runs[0].advance - 15.0).abs() < 1e-9, "{}", runs[0].advance);
+        assert!((runs[0].bbox.x0 - 100.0).abs() < 1e-9);
+        assert!((runs[0].bbox.x1 - 115.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn new_baseline_starts_a_new_run() {
+        let doc = doc_with_font(
+            fixed_width_font(),
+            b"BT /F1 10 Tf 100 700 Td (A) Tj 0 -20 Td (B) Tj ET",
+        );
+        let runs = extract(&doc, 0).unwrap();
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].text, "A");
+        assert_eq!(runs[0].source_count, 1);
+        assert_eq!(runs[0].mcid, Some(0));
+        assert_eq!(runs[1].text, "B");
+        assert_eq!(runs[1].source_count, 1);
+        assert_eq!(runs[1].source_index, 1);
+        assert_eq!(runs[1].mcid, Some(1));
+        assert!((runs[1].origin.y - 680.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_far_origin_starts_a_new_run() {
+        let doc = doc_with_font(
+            fixed_width_font(),
+            b"BT /F1 10 Tf 100 700 Td (A) Tj 50 0 Td (B) Tj ET",
+        );
+        let runs = extract(&doc, 0).unwrap();
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].text, "A");
+        assert_eq!(runs[1].text, "B");
+        assert_eq!(runs[1].source_count, 1);
     }
 
     #[test]
