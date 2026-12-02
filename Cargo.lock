@@ -250,6 +250,7 @@ name = "pagetree-pipeline"
 version = "0.1.0"
 dependencies = [
  "pagetree-core",
+ "pagetree-forms",
  "pagetree-layout",
  "pagetree-pdfobj",
  "pagetree-pdftext",

@@ -184,6 +184,7 @@ pub fn fix(pdf: &[u8], opts: &Options) -> Result<FixOutput, Error> {
 
     let limit = opts.max_pages.unwrap_or(page_count).min(page_count);
     let mut analyses: Vec<PageAnalysis> = Vec::with_capacity(limit as usize);
+    let mut page_runs: Vec<Vec<TextRun>> = Vec::with_capacity(limit as usize);
     let mut mcid_counts: Vec<u32> = Vec::with_capacity(limit as usize);
     let mut run_lengths: Vec<Vec<u32>> = Vec::with_capacity(limit as usize);
     for i in 0..limit {
@@ -194,6 +195,7 @@ pub fn fix(pdf: &[u8], opts: &Options) -> Result<FixOutput, Error> {
         // only sees runs that carry text.
         runs.retain(|r| !r.text.is_empty());
         analyses.push(pagetree_layout::analyze(i, &runs));
+        page_runs.push(runs);
     }
     let mut tree = pagetree_structgen::synthesize(&analyses);
     // MCIDs are page-local: keep one artifact set per page, in page order.
@@ -203,6 +205,8 @@ pub fn fix(pdf: &[u8], opts: &Options) -> Result<FixOutput, Error> {
             prune_artifacts(n, page, &mut artifact_sets);
         }
     }
+
+    let form_changes = pagetree_forms::repair_document_forms(&mut doc, &page_runs);
 
     for i in 0..limit {
         let n = mcid_counts[i as usize];
@@ -221,6 +225,7 @@ pub fn fix(pdf: &[u8], opts: &Options) -> Result<FixOutput, Error> {
     }
     edit::build_structure_tree(&mut doc, &tree, &mcid_counts)
         .map_err(|e| Error::Internal(e.to_string()))?;
+    edit::repair_document_ua1(&mut doc);
     edit::set_marked(&mut doc);
     let lang = opts
         .language
@@ -277,6 +282,7 @@ pub fn fix(pdf: &[u8], opts: &Options) -> Result<FixOutput, Error> {
         },
         Change::DisplayDocTitle,
     ];
+    changes.extend(form_changes);
     let mut stats = FixStats {
         pages: limit,
         duration_ms: 0,

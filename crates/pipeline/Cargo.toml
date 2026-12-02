@@ -14,4 +14,5 @@ pagetree-pdfobj = { path = "../pdfobj" }
 pagetree-pdftext = { path = "../pdftext" }
 pagetree-layout = { path = "../layout" }
 pagetree-structgen = { path = "../structgen" }
+pagetree-forms = { path = "../forms" }
 pagetree-verify = { path = "../verify" }
