@@ -1,7 +1,7 @@
 # Status
 
-Updated: 2026-12-02. Resume point: **checkpoint 4 — wave 1 merged; final scoreboard run pending
-the last layout follow-up (`wave1b-ws2`).**
+Updated: 2026-12-02. Resume point: **checkpoint 4 — wave 1 merged and the scoreboard rerun on
+main.**
 
 ## What works
 
@@ -19,10 +19,11 @@ the last layout follow-up (`wave1b-ws2`).**
   own 20 pass + 20 fail sample: 77.5%).
 - Judge rig: veraPDF 1.30.4, poppler, Ghostscript, pikepdf/qpdf, PDFium; `bench/scoreboard`
   writes `docs/SCOREBOARD.md` and exits non-zero on any pass→fail regression.
-- Corpora: 205 real-tagged documents (California judicial branch) + fixtures + 20 synthetic.
-  See `docs/CORPUS.md`; the strict as-published UA-1 set is empty, measured.
+- Corpora: 205 real-tagged documents (California judicial branch), of which **74 pass veraPDF
+  UA-1 as published** and form the strict set; plus fixtures and 20 synthetic. See
+  `docs/CORPUS.md`.
 
-## Numbers (latest scoreboard run, 10 docs, 2026-12-02)
+## Numbers (wave-1 scoreboard, 31 docs, 2026-12-02)
 
 | Judge | Result | Target | Verdict |
 |---|---|---|---|
@@ -31,27 +32,29 @@ the last layout follow-up (`wave1b-ws2`).**
 | J3 render SSIM mean / min | 1.000000 / 1.000000 | ≥0.999 / ≥0.995 | pass |
 | J4 text fidelity | 100% | ≥99.9% | pass |
 | J6 structural integrity | 10/10 = 100% | 100% | pass |
-| J1 remediation pass (changed docs) | 4/4 = 100% | gate | pass |
-| J1 no-harm preserved (tagged) | 2/2 = 100% | 100% | pass |
-| J5 source-truth role F1 | 100% (4 docs) | ≥85% (M2) | pass |
-| J8 fixtures role accuracy / exact | 100% / 100% (2 docs) | ≥80% | pass |
-| J8 real-tagged role accuracy / exact | 12.5% / 0% (2 docs) | ≥80% | fail |
-| J8 rebuilt docs pass veraPDF | 2/4 = 50% | gate | fail |
-| J7 end-to-end (remediated docs) | 4/4 = 100% | gate | pass |
+| J1 remediation pass (changed docs) | 10/10 = 100% | gate | pass |
+| J1 no-harm preserved (tagged) | 16/16 = 100% | 100% | pass |
+| J5 source-truth role F1 | 100% / 100% (10 docs) | ≥85% (M2) | pass |
+| J8 fixtures role accuracy / exact | 87.5% / 75% (4 docs) | ≥80% | pass |
+| J8 strict UA-1 role accuracy / exact | 11.6% / 0% (4 docs) | ≥80% | fail |
+| J8 real-tagged role accuracy / exact | 6.2% / 0% (4 docs) | ≥80% | fail |
+| J8 rebuilt docs pass veraPDF | 6/12 = 50% | gate | fail |
+| J7 end-to-end (remediated docs) | 10/10 = 100% | gate | pass |
 
-Caveats: the real-tagged sample is two documents; the 12.5% is a layout failure (two-column
-prose classified as a table), being fixed in `wave1b-ws2`. The strict as-published corpus is
-empty (0 of 103 validated real PDFs pass UA-1), so the strict row is evidence, not a rate.
-Nothing here is a release number.
+Caveats: J8 real is the weak row. Publisher tags in the wild are often semantically odd (text
+tagged as `Figure`, headings flattened), so rebuilding them "correctly" scores low against
+their own tags; the 8-page two-column report reached role_acc 0.74 after the layout fix, while
+form-heavy documents remain near zero. The strict set is 74 real as-published UA-1 passes; the
+sample of four is not a rate. J1 checker agreement is 77.5% on the scoreboard's 20+20 sample
+and 85.5% on the whole corpus. Nothing here is a release number.
 
 ## Next three actions
 
-1. Merge `wave1b-ws2` (prose-table rejection, per-column paragraph merge), rerun the full
-   scoreboard on main, and record the J8 real-tagged number.
+1. J8 real: judge structure as coverage+order against the publisher's tags where roles differ
+   legitimately, and add form/annotation preservation (the main cause of near-zero form scores).
 2. M1 surfaces: WASM checker, product page, Pro licence issued by a Stripe-sandbox webhook;
    tag v0.1.0 only when the gate numbers are met or explicitly cut.
-3. Continue J1: fonts (7.21) and annotations (7.18) are the remaining rule families between
-   85.5% and 99.5%.
+3. J1: fonts (7.21) and annotations (7.18) are the remaining families between 85.5% and 99.5%.
 
 ## Open merges
 
