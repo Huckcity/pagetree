@@ -186,16 +186,23 @@ def load_manifests() -> dict[str, dict]:
 
 
 def checker_agreement(
-    pass_files: list[str], fail_files: list[str], workers: int
+    pass_files: list[str], fail_files: list[str], workers: int, profile: str = "ua1"
 ) -> tuple[int, int, float, int, int]:
     """Return (agree, total, pct, false_rejects, false_accepts)."""
     cases = [(f, "PASS") for f in pass_files] + [(f, "FAIL") for f in fail_files]
     exe = bin_path("pagetree")
+    extra = ["--profile", profile] if profile != "ua1" else []
 
     def run_one(item: tuple[str, str]) -> tuple[str, str]:
         f, expected = item
         try:
-            p = subprocess.run([exe, "check", f], capture_output=True, text=True, timeout=120)
+            p = subprocess.run(
+                [exe, "check", *extra, f],
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=120,
+            )
             ours = "PASS" if p.returncode == 0 else "FAIL"
         except Exception:
             ours = "ERROR"
@@ -436,7 +443,7 @@ def main() -> None:
                     flush=True,
                 )
 
-        # Checker agreement against veraPDF-corpus PDF_UA-1
+        # Checker agreement against veraPDF-corpus PDF_UA-1 (J1) and PDF_UA-2 (J2)
         ua1_dir = os.path.join(CORPUS, "veraPDF-corpus", "PDF_UA-1")
         pass_corpus = sorted(
             os.path.join(dp, f)
@@ -456,7 +463,27 @@ def main() -> None:
         else:
             cp = rng.sample(pass_corpus, min(20, len(pass_corpus)))
             cf = rng.sample(fail_corpus, min(20, len(fail_corpus)))
-        agree, total_chk, agreement, false_rej, false_acc = checker_agreement(cp, cf, args.workers)
+        agree, total_chk, agreement, false_rej, false_acc = checker_agreement(cp, cf, args.workers, "ua1")
+
+        ua2_dir = os.path.join(CORPUS, "veraPDF-corpus", "PDF_UA-2")
+        pass_ua2 = sorted(
+            os.path.join(dp, f)
+            for dp, _, fs in os.walk(ua2_dir)
+            for f in fs
+            if "-pass-" in f and f.endswith(".pdf")
+        ) if os.path.isdir(ua2_dir) else []
+        fail_ua2 = sorted(
+            os.path.join(dp, f)
+            for dp, _, fs in os.walk(ua2_dir)
+            for f in fs
+            if "-fail-" in f and f.endswith(".pdf")
+        ) if os.path.isdir(ua2_dir) else []
+        if args.full:
+            cp2, cf2 = pass_ua2, fail_ua2
+        else:
+            cp2 = rng.sample(pass_ua2, min(20, len(pass_ua2)))
+            cf2 = rng.sample(fail_ua2, min(20, len(fail_ua2)))
+        agree2, total_chk2, agreement2, false_rej2, false_acc2 = checker_agreement(cp2, cf2, args.workers, "ua2")
 
         # Aggregate metrics
         regressions = sum(1 for r in per_doc if r.get("regression"))
@@ -582,10 +609,17 @@ def main() -> None:
             ),
             (
                 "C7 verify",
-                "J1 checker agreement",
+                "J1 checker agreement (UA-1)",
                 f"{agreement:.1f}% ({agree}/{total_chk}; FP={false_rej}, FN={false_acc})",
                 "≥99.5%",
                 agreement >= 99.5,
+            ),
+            (
+                "C7 verify",
+                "J2 checker agreement (UA-2)",
+                f"{agreement2:.1f}% ({agree2}/{total_chk2}; FP={false_rej2}, FN={false_acc2})",
+                "≥99.0% (M2)",
+                agreement2 >= 99.0,
             ),
             ("C2 pdftext", "J4 text fidelity", f"{j4:.2f}% (N={len(text_ratios)})", "≥99.9%", j4 >= 99.9),
             ("C1 pdfobj", "J6 structural integrity", f"{j6:.1f}% ({integrity_ok}/{integrity_total})", "100%", j6 >= 100.0),
@@ -660,7 +694,8 @@ def main() -> None:
             f"real-tagged={len(tagged)}/{len(tagged_all)}; fixtures={len(fixtures)}/{len(fix_all)}; "
             f"synthetic={len(synth)}/{len(syn_all)}; unique-docs={len(per_doc)}; "
             f"strip-and-rebuild={len(rebuilt_all_rows)} (real={len(rebuilt_real_rows)}); "
-            f"checker={total_chk}/{len(pass_corpus)+len(fail_corpus)}",
+            f"checker_ua1={total_chk}/{len(pass_corpus)+len(fail_corpus)}; "
+            f"checker_ua2={total_chk2}/{len(pass_ua2)+len(fail_ua2)}",
             "",
             *table,
             "",
@@ -687,6 +722,13 @@ def main() -> None:
                         "pct": agreement,
                         "false_rejects": false_rej,
                         "false_accepts": false_acc,
+                    },
+                    "checker_ua2": {
+                        "agree": agree2,
+                        "total": total_chk2,
+                        "pct": agreement2,
+                        "false_rejects": false_rej2,
+                        "false_accepts": false_acc2,
                     },
                 },
                 jf,
