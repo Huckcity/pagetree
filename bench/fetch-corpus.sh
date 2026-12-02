@@ -13,9 +13,17 @@ if [ ! -d "$CORPUS/veraPDF-corpus" ]; then
 fi
 
 # 2. A stable sample of conformance fixtures that pass veraPDF UA-1.
+# Use relative paths so filenames and ordering are identical across clones, and consume
+# all stdin in awk so `set -o pipefail` never trips on SIGPIPE.
 if [ -z "$(ls -A "$CORPUS/sample/ua1" 2>/dev/null)" ]; then
-  find "$CORPUS/veraPDF-corpus/PDF_UA-1" -name '*-pass-*.pdf' | sort | head -20 |
-    while IFS= read -r f; do cp "$f" "$CORPUS/sample/ua1/$(echo "$f" | md5sum | cut -c1-8)-$(basename "$f")"; done
+  (
+    cd "$CORPUS"
+    find veraPDF-corpus/PDF_UA-1 -name '*-pass-*.pdf' | LC_ALL=C sort | awk 'NR<=20' |
+      while IFS= read -r rel; do
+        prefix=$(printf '%s\n' "$rel" | md5sum | cut -c1-8)
+        cp "$rel" "sample/ua1/${prefix}-$(basename "$rel")"
+      done
+  )
 fi
 
 # 3. Synthetic documents with known structure, tagged by LibreOffice.
