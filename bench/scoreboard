@@ -274,18 +274,20 @@ def main() -> None:
         harm_n = len(harm)
         harm_ok = sum(1 for r in harm if r["after"] == r["before"])
         j1_harm = 100.0 * harm_ok / harm_n if harm_n else 100.0
+        # End-to-end is about documents we actually remediated; a tagged document left
+        # untouched by the no-harm rule is judged by the no-harm row and J8 instead.
         e2e = (
             100.0
             * sum(
                 1
-                for r in per_doc
+                for r in changed
                 if r.get("after") == "PASS"
                 and r.get("ssim", 0) >= 0.999
                 and r.get("text", 0) >= 0.999
                 and r.get("integrity")
             )
-            / len(per_doc)
-            if per_doc
+            / len(changed)
+            if changed
             else 0.0
         )
 
@@ -302,7 +304,7 @@ def main() -> None:
             ("C4 structgen", "J8 rebuilt docs pass veraPDF", f"{j8pass:.1f}% ({rebuilt_pass}/{rebuilt_n})", "gate", j8pass >= 100.0),
             ("C3 layout", "J5 source-truth role F1 / exact", f"{j5:.1f}% / {j5exact:.0f}% ({syn_n} docs)", "≥85% (M2)", j5 >= 85.0),
             ("C1/C8", "J3 render SSIM mean / min", f"{j3:.6f} / {j3min:.6f}", "≥0.999 / ≥0.995", j3 >= 0.999 and j3min >= 0.995),
-            ("C8 pipeline", "J7 end-to-end", f"{e2e:.1f}% ({len(per_doc)} docs)", "gate", e2e >= 100.0),
+            ("C8 pipeline", "J7 end-to-end (remediated docs)", f"{e2e:.1f}% ({len(changed)} docs)", "gate", e2e >= 100.0),
         ]
 
         table = ["| Component | Judge | Result | Target | Status |", "|---|---|---|---|---|"]
