@@ -124,7 +124,8 @@ def seeded_sample(items: list[str], n: int) -> list[str]:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--full", action="store_true", help="every document in every set")
-    ap.add_argument("--real-sample", type=int, default=20)
+    ap.add_argument("--real-sample", type=int, default=5)
+    ap.add_argument("--tagged-sample", type=int, default=20)
     ap.add_argument("--fixture-sample", type=int, default=10)
     ap.add_argument("--synth-sample", type=int, default=20)
     ap.add_argument("--structure-sample", type=int, default=10)
@@ -136,7 +137,7 @@ def main() -> None:
     if not fix_all:
         raise SystemExit("corpus missing; run bench/fetch-corpus.sh")
     real = real_all if args.full else seeded_sample(real_all, args.real_sample)
-    tagged = tagged_all if args.full else seeded_sample(tagged_all, args.real_sample)
+    tagged = tagged_all if args.full else seeded_sample(tagged_all, args.tagged_sample)
     fixtures = fix_all if args.full else seeded_sample(fix_all, args.fixture_sample)
     synth = syn_all if args.full else seeded_sample(syn_all, args.synth_sample)
 

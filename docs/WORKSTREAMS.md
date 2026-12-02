@@ -46,3 +46,4 @@ and records the change in this file's log.
 |---|---|---|---|
 | 2026-12-02 | 1 | Initial contracts | all |
 | 2026-12-02 | 2 | `TextRun.source_index`: MCID must follow content order, not reading order | pdftext, structgen, pdfobj |
+| 2026-12-02 | 3 | `TextRun.source_count`: one MCID per coalesced run, not per text op | pdftext, pdfobj, pipeline |

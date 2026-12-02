@@ -94,9 +94,12 @@ pub struct TextRun {
     pub color: [f64; 3],
     pub mcid: Option<Mcid>,
     pub advance: f64,
-    /// Index of the text-showing operation within the page content stream. Pagetree uses this
-    /// as the MCID when it rewrites the page, so structure leaves reference content, not layout.
+    /// Index of the first text-showing operation of this run within the page content stream.
+    /// Pagetree uses the run's ordinal as the MCID when it rewrites the page.
     pub source_index: u32,
+    /// Number of consecutive text-showing operations coalesced into this run. One marked-content
+    /// sequence (one MCID) covers all of them.
+    pub source_count: u32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
