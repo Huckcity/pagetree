@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/core", "crates/pdfobj", "crates/pdftext", "crates/layout", "crates/structgen", "crates/forms", "crates/alttext", "crates/verify", "crates/pipeline", "crates/cli", "crates/wasm", "crates/bench-tools"]
+exclude = ["fuzz"]
 
 [workspace.package]
 version = "0.1.0"

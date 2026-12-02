@@ -1,8 +1,12 @@
 /target
 /target-*
+/fuzz/target
+/fuzz/corpus
+/fuzz/artifacts
 /bench/corpus
 /bench/tools
 /bench/out
+/bench/__pycache__
 node_modules
 /dist
 .env

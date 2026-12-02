@@ -1,0 +1,50 @@
+[package]
+name = "pagetree-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+pagetree-core = { path = "../crates/core" }
+pagetree-forms = { path = "../crates/forms" }
+pagetree-pdfobj = { path = "../crates/pdfobj" }
+pagetree-verify = { path = "../crates/verify" }
+
+[[bin]]
+name = "fuzz_lexer_xref"
+path = "fuzz_targets/fuzz_lexer_xref.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_content"
+path = "fuzz_targets/fuzz_content.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_fonts_cmaps"
+path = "fuzz_targets/fuzz_fonts_cmaps.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_xmp"
+path = "fuzz_targets/fuzz_xmp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_forms"
+path = "fuzz_targets/fuzz_forms.rs"
+test = false
+doc = false
+bench = false
