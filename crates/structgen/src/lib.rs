@@ -43,9 +43,16 @@ fn union_rects<'a>(rects: impl Iterator<Item = &'a Rect>) -> Option<Rect> {
     rects.copied().reduce(|a, b| a.union(&b))
 }
 
-/// Extent of the page's text, used as the page box when the caller gives us no page geometry.
+/// Extent of the page's non-artifact text, used as the page box when the caller gives us no page geometry.
 fn page_text_box(analysis: &PageAnalysis) -> Option<Rect> {
-    union_rects(analysis.blocks.iter().map(|b| &b.bbox))
+    union_rects(
+        analysis
+            .blocks
+            .iter()
+            .filter(|b| !matches!(b.kind, BlockKind::Artifact))
+            .map(|b| &b.bbox),
+    )
+    .or_else(|| union_rects(analysis.blocks.iter().map(|b| &b.bbox)))
 }
 
 fn line_center_in_table(analysis: &PageAnalysis, line: &Line) -> bool {
@@ -697,6 +704,63 @@ fn doc_heading_sizes(analyses: &[PageAnalysis]) -> Vec<f64> {
     tiers
 }
 
+/// Per-column `(col_left, col_right)` span derived from full-width multi-line paragraphs.
+fn column_paragraph_bounds(analysis: &PageAnalysis) -> HashMap<u16, (f64, f64)> {
+    let mut by_col: HashMap<u16, Vec<&Block>> = HashMap::new();
+    for b in &analysis.blocks {
+        if matches!(b.kind, BlockKind::Paragraph) && b.lines.len() >= 2 {
+            by_col.entry(b.column).or_default().push(b);
+        }
+    }
+    let mut bounds = HashMap::new();
+    for (col, list) in by_col {
+        let max_w = list.iter().map(|b| b.bbox.width()).fold(0.0_f64, f64::max);
+        if max_w < 200.0 {
+            continue;
+        }
+        let mut left = f64::INFINITY;
+        let mut right = f64::NEG_INFINITY;
+        for b in list {
+            if b.bbox.width() >= max_w * 0.85 {
+                left = left.min(b.bbox.x0);
+                right = right.max(b.bbox.x1);
+            }
+        }
+        if right - left >= 200.0 {
+            bounds.insert(col, (left, right));
+        }
+    }
+    bounds
+}
+
+/// True when a multi-line paragraph is consistently and symmetrically indented on both left and
+/// right margins relative to the column's full-width paragraphs (classic blockquote / callout note).
+fn is_symmetric_blockquote(block: &Block, bounds: &HashMap<u16, (f64, f64)>) -> bool {
+    if block.lines.len() < 2 {
+        return false;
+    }
+    let Some(&(col_left, col_right)) = bounds.get(&block.column) else {
+        return false;
+    };
+    let col_w = col_right - col_left;
+    if block.bbox.width() < col_w * 0.55 {
+        return false;
+    }
+    let sz = block_font_size(block).max(6.0);
+    let mut min_x0 = f64::INFINITY;
+    let mut max_x0 = f64::NEG_INFINITY;
+    for line in &block.lines {
+        min_x0 = min_x0.min(line.bbox.x0);
+        max_x0 = max_x0.max(line.bbox.x0);
+    }
+    if max_x0 - min_x0 > 3.0 {
+        return false;
+    }
+    let left_indent = block.bbox.x0 - col_left;
+    let right_indent = col_right - block.bbox.x1;
+    left_indent >= 2.0 * sz && right_indent >= 2.0 * sz && (left_indent - right_indent).abs() <= 4.0
+}
+
 /// Build a Document tree with one Sect per page. MCIDs are page-local.
 pub fn synthesize(analyses: &[PageAnalysis]) -> StructureTree {
     let repeated = artifact_mcids(analyses);
@@ -736,6 +800,7 @@ pub fn synthesize(analyses: &[PageAnalysis]) -> StructureTree {
         }
         let mut emitted_plan = vec![false; plans.len()];
 
+        let col_bounds = column_paragraph_bounds(analysis);
         let mut emitter = PageEmitter {
             analysis,
             artifacts: &artifacts,
@@ -787,7 +852,14 @@ pub fn synthesize(analyses: &[PageAnalysis]) -> StructureTree {
                     }
                 }
                 BlockKind::Paragraph | BlockKind::Unknown => {
-                    if let Some(node) = emitter.leaf(Role::P, Some(block.bbox), mcids) {
+                    let role = if matches!(block.kind, BlockKind::Paragraph)
+                        && is_symmetric_blockquote(block, &col_bounds)
+                    {
+                        Role::Other("BlockQuote".to_string())
+                    } else {
+                        Role::P
+                    };
+                    if let Some(node) = emitter.leaf(role, Some(block.bbox), mcids) {
                         sect.children.push(StructChild::Node(node));
                     }
                 }
@@ -1330,5 +1402,48 @@ mod tests {
             })
             .collect();
         assert_eq!(parts, vec![(Role::Lbl, vec![0]), (Role::LBody, vec![1, 2])]);
+    }
+
+    #[test]
+    fn symmetrically_indented_multiline_note_becomes_blockquote() {
+        let mut r0 = run("Full width body paragraph line one.", 56.8, 700.0, 0);
+        r0.bbox = Rect::new(56.8, 698.0, 555.1, 710.0);
+        r0.font_size = 12.0;
+        let mut r1 = run("Full width body paragraph line two.", 56.8, 684.0, 1);
+        r1.bbox = Rect::new(56.8, 682.0, 555.1, 694.0);
+        r1.font_size = 12.0;
+        let body = block(
+            0,
+            BlockKind::Paragraph,
+            vec![line(700.0, vec![r0]), line(684.0, vec![r1])],
+        );
+
+        let mut q0 = run(
+            "NOTE Indented symmetrically on left and right.",
+            85.2,
+            650.0,
+            2,
+        );
+        q0.bbox = Rect::new(85.2, 648.0, 526.8, 660.0);
+        q0.font_size = 12.0;
+        let mut q1 = run(
+            "Second line of the symmetrically indented note.",
+            85.2,
+            636.0,
+            3,
+        );
+        q1.bbox = Rect::new(85.2, 634.0, 526.8, 646.0);
+        q1.font_size = 12.0;
+        let quote = block(
+            1,
+            BlockKind::Paragraph,
+            vec![line(650.0, vec![q0]), line(636.0, vec![q1])],
+        );
+
+        let tree = synthesize(&[page(0, vec![body, quote], Vec::new(), vec![0, 1])]);
+        let mut found = Vec::new();
+        leaves(&tree.root, &mut found);
+        let roles: Vec<&str> = found.iter().map(|(r, _)| r.name()).collect();
+        assert_eq!(roles, ["P", "BlockQuote"]);
     }
 }
