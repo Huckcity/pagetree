@@ -212,6 +212,9 @@ name = "pagetree-layout"
 version = "0.1.0"
 dependencies = [
  "pagetree-core",
+ "pagetree-pdfobj",
+ "pagetree-pdftext",
+ "serde_json",
 ]
 
 [[package]]
