@@ -54,6 +54,52 @@ fn page_texts(doc: &Document, page: u32) -> HashMap<u32, String> {
         .collect()
 }
 
+fn collect_parent_tree(
+    doc: &Document,
+    node: &pagetree_pdfobj::object::Dict,
+    by_key: &mut HashMap<i64, Vec<u32>>,
+    depth: usize,
+) {
+    if depth > 16 {
+        return;
+    }
+    if let Some(nums) = node
+        .get("Nums")
+        .map(|o| doc.resolve(o))
+        .and_then(|o| o.as_array())
+    {
+        let mut i = 0;
+        while i + 1 < nums.len() {
+            let key = match doc.resolve(&nums[i]) {
+                Object::Int(k) => *k,
+                _ => {
+                    i += 2;
+                    continue;
+                }
+            };
+            if let Object::Array(arr) = doc.resolve(&nums[i + 1]) {
+                let entry = by_key.entry(key).or_default();
+                for o in arr {
+                    // Preserve exact MCID indexing even when null entries occupy artifact slots.
+                    entry.push(o.as_ref().unwrap_or(0));
+                }
+            }
+            i += 2;
+        }
+    }
+    if let Some(kids) = node
+        .get("Kids")
+        .map(|o| doc.resolve(o))
+        .and_then(|o| o.as_array())
+    {
+        for kid in kids {
+            if let Some(d) = doc.resolve(kid).as_dict() {
+                collect_parent_tree(doc, d, by_key, depth + 1);
+            }
+        }
+    }
+}
+
 fn parent_tree_map(doc: &Document) -> HashMap<(u32, u32), u32> {
     let mut map = HashMap::new();
     let Some(root_ref) = doc.catalog().get("StructTreeRoot").and_then(|o| o.as_ref()) else {
@@ -62,35 +108,13 @@ fn parent_tree_map(doc: &Document) -> HashMap<(u32, u32), u32> {
     let Some(root) = doc.get(root_ref).and_then(|o| o.as_dict()) else {
         return map;
     };
-    let nums: Vec<Object> = root
+    let mut by_key: HashMap<i64, Vec<u32>> = HashMap::new();
+    if let Some(pt) = root
         .get("ParentTree")
         .map(|o| doc.resolve(o))
         .and_then(|o| o.as_dict())
-        .and_then(|d| d.get("Nums"))
-        .map(|o| doc.resolve(o))
-        .and_then(|o| o.as_array())
-        .cloned()
-        .unwrap_or_default();
-    // key -> array of struct elem refs
-    let mut by_key: HashMap<i64, Vec<u32>> = HashMap::new();
-    let mut i = 0;
-    while i + 1 < nums.len() {
-        let key = match doc.resolve(&nums[i]) {
-            Object::Int(k) => *k,
-            _ => {
-                i += 2;
-                continue;
-            }
-        };
-        if let Object::Array(arr) = doc.resolve(&nums[i + 1]) {
-            let entry = by_key.entry(key).or_default();
-            for o in arr {
-                if let Some(r) = o.as_ref() {
-                    entry.push(r);
-                }
-            }
-        }
-        i += 2;
+    {
+        collect_parent_tree(doc, pt, &mut by_key, 0);
     }
     for (page_index, p) in doc.pages().iter().enumerate() {
         let Some(pd) = doc.get(*p).and_then(|o| o.as_dict()) else {
@@ -114,6 +138,17 @@ fn parent_tree_map(doc: &Document) -> HashMap<(u32, u32), u32> {
     map
 }
 
+fn resolve_role(role_map: &HashMap<String, String>, raw: &str) -> String {
+    let mut cur = raw.to_string();
+    for _ in 0..16 {
+        match role_map.get(&cur) {
+            Some(next) if next != &cur => cur = next.clone(),
+            _ => break,
+        }
+    }
+    cur
+}
+
 fn truth(args: &[String]) -> ExitCode {
     if args.is_empty() {
         usage();
@@ -124,6 +159,12 @@ fn truth(args: &[String]) -> ExitCode {
         return ExitCode::from(1);
     };
     let parent = parent_tree_map(&doc);
+    let page_by_obj: HashMap<u32, u32> = doc
+        .pages()
+        .iter()
+        .enumerate()
+        .map(|(i, &p)| (p, i as u32))
+        .collect();
     let mut role_map: HashMap<String, String> = HashMap::new();
     if let Some(root_ref) = doc.catalog().get("StructTreeRoot").and_then(|o| o.as_ref())
         && let Some(root) = doc.get(root_ref).and_then(|o| o.as_dict())
@@ -133,7 +174,7 @@ fn truth(args: &[String]) -> ExitCode {
             .and_then(|o| o.as_dict())
     {
         for (k, v) in rm.iter() {
-            if let Some(n) = v.as_name() {
+            if let Some(n) = doc.resolve(v).as_name() {
                 role_map.insert(
                     String::from_utf8_lossy(k).into_owned(),
                     String::from_utf8_lossy(n).into_owned(),
@@ -146,10 +187,13 @@ fn truth(args: &[String]) -> ExitCode {
         texts.insert(i, page_texts(&doc, i));
     }
     let mut leaves: Vec<serde_json::Value> = Vec::new();
+    #[allow(clippy::too_many_arguments)]
     fn walk(
         doc: &Document,
         elem: u32,
+        inherited_page: Option<u32>,
         parent: &HashMap<(u32, u32), u32>,
+        page_by_obj: &HashMap<u32, u32>,
         texts: &HashMap<u32, HashMap<u32, String>>,
         role_map: &HashMap<String, String>,
         leaves: &mut Vec<serde_json::Value>,
@@ -161,31 +205,82 @@ fn truth(args: &[String]) -> ExitCode {
         let Some(d) = doc.get(elem).and_then(|o| o.as_dict()) else {
             return;
         };
+        let own_page = d
+            .get("Pg")
+            .and_then(|o| o.as_ref())
+            .and_then(|r| page_by_obj.get(&r).copied())
+            .or(inherited_page);
         let raw_role = d
             .name("S")
             .map(|n| String::from_utf8_lossy(n).into_owned())
             .unwrap_or_default();
-        let role = role_map.get(&raw_role).cloned().unwrap_or(raw_role);
+        let role = resolve_role(role_map, &raw_role);
         let Some(k) = d.get("K") else { return };
-        let items: Vec<Object> = match k {
+        let items: Vec<Object> = match doc.resolve(k) {
             Object::Array(a) => a.clone(),
             other => vec![other.clone()],
         };
         let mut mcids: Vec<(u32, u32)> = Vec::new(); // (page, mcid)
         for it in &items {
             match it {
-                Object::Int(m) => {
-                    if let Some(page) = parent.get(&(elem, *m as u32)) {
-                        mcids.push((*page, *m as u32));
+                Object::Int(m) if *m >= 0 => {
+                    let m = *m as u32;
+                    if let Some(page) = parent.get(&(elem, m)).copied().or(own_page) {
+                        mcids.push((page, m));
+                    }
+                }
+                Object::Dict(mcr) if mcr.name("Type") == Some(b"MCR") => {
+                    if let Some(m) = mcr
+                        .get("MCID")
+                        .map(|o| doc.resolve(o))
+                        .and_then(|o| o.as_i64())
+                        .filter(|&v| v >= 0)
+                    {
+                        let m = m as u32;
+                        let page = mcr
+                            .get("Pg")
+                            .and_then(|o| o.as_ref())
+                            .and_then(|r| page_by_obj.get(&r).copied())
+                            .or_else(|| parent.get(&(elem, m)).copied())
+                            .or(own_page);
+                        if let Some(page) = page {
+                            mcids.push((page, m));
+                        }
                     }
                 }
                 Object::Ref(r) => {
-                    let is_elem = doc
-                        .get(*r)
-                        .and_then(|o| o.as_dict())
-                        .is_some_and(|d| d.name("S").is_some());
-                    if is_elem {
-                        walk(doc, *r, parent, texts, role_map, leaves, depth + 1);
+                    if let Some(rd) = doc.get(*r).and_then(|o| o.as_dict()) {
+                        if rd.name("Type") == Some(b"MCR") {
+                            if let Some(m) = rd
+                                .get("MCID")
+                                .map(|o| doc.resolve(o))
+                                .and_then(|o| o.as_i64())
+                                .filter(|&v| v >= 0)
+                            {
+                                let m = m as u32;
+                                let page = rd
+                                    .get("Pg")
+                                    .and_then(|o| o.as_ref())
+                                    .and_then(|p| page_by_obj.get(&p).copied())
+                                    .or_else(|| parent.get(&(elem, m)).copied())
+                                    .or(own_page);
+                                if let Some(page) = page {
+                                    mcids.push((page, m));
+                                }
+                            }
+                        } else if rd.name("S").is_some() {
+                            walk(
+                                doc,
+                                *r,
+                                own_page,
+                                parent,
+                                page_by_obj,
+                                texts,
+                                role_map,
+                                leaves,
+                                depth + 1,
+                            );
+                        }
                     }
                 }
                 _ => {}
@@ -214,7 +309,7 @@ fn truth(args: &[String]) -> ExitCode {
         && let Some(root) = doc.get(root_ref).and_then(|o| o.as_dict())
         && let Some(k) = root.get("K")
     {
-        let items: Vec<Object> = match k {
+        let items: Vec<Object> = match doc.resolve(k) {
             Object::Array(a) => a.clone(),
             other => vec![other.clone()],
         };
@@ -225,7 +320,17 @@ fn truth(args: &[String]) -> ExitCode {
                     .and_then(|o| o.as_dict())
                     .is_some_and(|d| d.name("S").is_some());
                 if is_elem {
-                    walk(&doc, *r, &parent, &texts, &role_map, &mut leaves, 0);
+                    walk(
+                        &doc,
+                        *r,
+                        None,
+                        &parent,
+                        &page_by_obj,
+                        &texts,
+                        &role_map,
+                        &mut leaves,
+                        0,
+                    );
                 }
             }
         }
