@@ -1,0 +1,18 @@
+[package]
+name = "pagetree-wasm"
+description = "Browser WebAssembly PDF/UA-1 and PDF/UA-2 checker for Pagetree"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pagetree-core = { path = "../core" }
+pagetree-pdfobj = { path = "../pdfobj" }
+pagetree-verify = { path = "../verify" }
+wasm-bindgen = "0.2"

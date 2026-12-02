@@ -20,6 +20,7 @@ use pagetree_pdfobj::document::Document;
 use pagetree_pdfobj::filters;
 use pagetree_pdfobj::object::{Dict, Object, Stream};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
 
 const NS_PDF17: &str = "http://iso.org/pdf/ssn";
@@ -2855,6 +2856,7 @@ fn check_embedded_files(doc: &Document, out: &mut Vec<Finding>, checks: &mut u32
 // ============================================================================
 
 pub(crate) fn validate(doc: &Document) -> ValidationReport {
+    #[cfg(not(target_arch = "wasm32"))]
     let start = Instant::now();
     let mut findings = Vec::new();
     let mut checks = 0u32;
@@ -2997,7 +2999,10 @@ pub(crate) fn validate(doc: &Document) -> ValidationReport {
             warnings,
             infos: 0,
             checks_run: checks,
+            #[cfg(not(target_arch = "wasm32"))]
             duration_ms: start.elapsed().as_millis() as u64,
+            #[cfg(target_arch = "wasm32")]
+            duration_ms: 0,
         },
     }
 }

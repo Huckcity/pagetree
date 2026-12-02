@@ -225,7 +225,7 @@ impl PdfDate {
 
     pub fn now() -> PdfDate {
         #[cfg(target_arch = "wasm32")]
-        let secs = (crate::wasm::js_now() / 1000.0) as u64;
+        let secs = 0u64;
         #[cfg(not(target_arch = "wasm32"))]
         let secs = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
