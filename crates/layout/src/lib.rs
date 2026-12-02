@@ -30,9 +30,9 @@ const MAX_TABLE_COLS: usize = 6;
 const MIN_TABLE_ROWS: usize = 2;
 /// A vertical strip with no block inside it is a gutter when it is at least this fraction of the
 /// page's content width.
-const GUTTER_FRACTION: f64 = 0.02;
+const GUTTER_FRACTION: f64 = 0.012;
 /// Only blocks narrower than this fraction of the content width define columns.
-const COLUMN_WIDTH_FRACTION: f64 = 0.6;
+const COLUMN_WIDTH_FRACTION: f64 = 0.85;
 /// A column must span at least this fraction of the page's content height.
 const COLUMN_HEIGHT_FRACTION: f64 = 0.2;
 /// A run must exceed the page median by this ratio to be a heading.
@@ -97,22 +97,51 @@ fn round_size(size: f64) -> f64 {
 }
 
 /// Median font size weighted by characters. Headings are short and body text is long, so this
-/// finds the reading size even on a page that is mostly headings.
-fn median_size(runs: &[TextRun]) -> f64 {
+/// finds the reading size even on a page that is mostly headings. On very short pages (such as a
+/// title page or two-line notice) where the largest heading happens to hold >= 50% of characters,
+/// fall back to the smaller body-sized runs when they represent a substantial share of the page.
+fn median_size_refs(runs: &[&TextRun]) -> f64 {
     let mut weighted: Vec<(f64, usize)> = runs
         .iter()
-        .map(|r| (r.font_size, r.text.chars().count().max(1)))
+        .filter(|r| !r.text.trim().is_empty())
+        .map(|r| (r.font_size, r.text.trim().chars().count().max(1)))
         .collect();
+    if weighted.is_empty() {
+        return 12.0;
+    }
     weighted.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
     let total: usize = weighted.iter().map(|(_, weight)| *weight).sum();
+    let max_size = weighted.last().map_or(12.0, |(s, _)| *s);
     let mut seen = 0usize;
-    for (size, weight) in weighted {
+    let mut med = 12.0;
+    for &(size, weight) in &weighted {
         seen += weight;
         if seen * 2 >= total {
-            return size;
+            med = size;
+            break;
         }
     }
-    12.0
+    if (med - max_size).abs() < SIZE_QUANTUM {
+        let cutoff = max_size / HEADING_RATIO;
+        let smaller: Vec<(f64, usize)> = weighted
+            .iter()
+            .copied()
+            .filter(|&(s, _)| s < cutoff && s >= 7.5)
+            .collect();
+        let smaller_chars: usize = smaller.iter().map(|(_, w)| *w).sum();
+        if (total <= 300 && smaller_chars * 4 >= total && smaller_chars >= 20)
+            || smaller_chars * 100 >= total * 40
+        {
+            let mut s_seen = 0usize;
+            for (size, weight) in smaller {
+                s_seen += weight;
+                if s_seen * 2 >= smaller_chars {
+                    return size;
+                }
+            }
+        }
+    }
+    med
 }
 
 fn median(mut values: Vec<f64>) -> f64 {
@@ -131,9 +160,10 @@ fn spread(values: &[f64]) -> f64 {
 }
 
 /// Distinct heading sizes on the page, largest first. Only sizes above the median threshold rank.
-fn heading_sizes(runs: &[TextRun], median: f64) -> Vec<f64> {
+fn heading_sizes_refs(runs: &[&TextRun], median: f64) -> Vec<f64> {
     let mut sizes: Vec<f64> = runs
         .iter()
+        .filter(|r| !r.text.trim().is_empty())
         .map(|r| round_size(r.font_size))
         .filter(|s| *s > median * HEADING_RATIO)
         .collect();
@@ -203,13 +233,26 @@ fn is_numbered_token(tok: &str) -> bool {
         return false;
     }
     let mut parts = 0usize;
+    let mut first_val = 0u32;
     for part in body.split('.') {
         if part.is_empty() || part.len() > 3 || !part.chars().all(|c| c.is_ascii_digit()) {
             return false;
         }
+        let Ok(v) = part.parse::<u32>() else {
+            return false;
+        };
+        if parts == 0 {
+            first_val = v;
+        } else if v > 99 {
+            return false;
+        }
         parts += 1;
     }
-    (1..=4).contains(&parts)
+    match parts {
+        1 => (1..=99).contains(&first_val),
+        2..=4 => (1..=50).contains(&first_val),
+        _ => false,
+    }
 }
 
 fn is_list_marker(text: &str) -> Option<bool> {
@@ -232,6 +275,49 @@ fn is_list_marker(text: &str) -> Option<bool> {
         return Some(true);
     }
     None
+}
+
+/// True when a full line segment begins with a list marker AND carries body text after it.
+/// Bare nil dashes (`–`, `-`), standalone asterisks, or mid-sentence wrapped closing parens
+/// (`841) scenarios:`) are rejected so they stay paragraphs/cells rather than spurious `Lbl`s.
+fn is_list_item_line(text: &str) -> Option<bool> {
+    let t = text.trim();
+    if t.is_empty() {
+        return None;
+    }
+    let mut chars = t.chars();
+    let first = chars.next()?;
+    if is_bullet_char(first) {
+        let rest = chars.as_str().trim();
+        return (!rest.is_empty()).then_some(false);
+    }
+    if is_dash_or_star_bullet(first) {
+        let next = chars.next()?;
+        if !next.is_whitespace() {
+            return None;
+        }
+        let rest = chars.as_str().trim();
+        return (!rest.is_empty()).then_some(false);
+    }
+    let mut parts = t.split_whitespace();
+    let first_tok = parts.next()?;
+    let second_tok = parts.next()?;
+    if !is_numbered_token(first_tok) {
+        return None;
+    }
+    // Reject wrapped closing parentheses like `12) and the following...` where the body starts
+    // with a lowercase continuation after a `)` marker for numbers > 10.
+    if first_tok.ends_with(')')
+        && let Ok(n) = first_tok[..first_tok.len() - 1].parse::<u32>()
+        && n > 10
+        && second_tok
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_lowercase())
+    {
+        return None;
+    }
+    Some(true)
 }
 
 fn segment_font_size(runs: &[&TextRun]) -> f64 {
@@ -268,6 +354,26 @@ fn segment_is_bold(runs: &[&TextRun]) -> bool {
     total_chars > 0 && bold_chars * 2 >= total_chars
 }
 
+fn contains_multi_sentence(t: &str) -> bool {
+    let bytes = t.as_bytes();
+    for i in 0..bytes.len().saturating_sub(2) {
+        if matches!(bytes[i], b'.' | b'?' | b'!')
+            && bytes[i + 1] == b' '
+            && bytes[i + 2].is_ascii_uppercase()
+        {
+            // Ignore common abbreviations like "U. S." or "No. 1" or "Dr. Smith" (1-2 letter prefix).
+            let prev_len = t[..i]
+                .rsplit(|c: char| !c.is_ascii_alphabetic())
+                .next()
+                .map_or(0, str::len);
+            if prev_len >= 3 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn is_heading_candidate(text: &str, size: f64, is_bold: bool) -> bool {
     let t = text.trim();
     if t.is_empty() {
@@ -284,8 +390,16 @@ fn is_heading_candidate(text: &str, size: f64, is_bold: bool) -> bool {
     if t.contains("....") || t.contains(". . . .") {
         return false;
     }
+    // Two or more sentences on a line are lead prose / pull quotes, not headings.
+    if contains_multi_sentence(t) {
+        return false;
+    }
     let char_count = t.chars().count();
     let word_count = t.split_whitespace().count();
+    // Long sentences ending with a period are prose (e.g. large-font lead paragraphs), not headings.
+    if t.ends_with('.') && word_count >= 10 {
+        return false;
+    }
     // Long body-sized sentences are prose, not headings (even on pages with small-print tables).
     if !is_bold && size < 13.5 && (char_count > 120 || (word_count > 14 && t.ends_with('.'))) {
         return false;
@@ -309,9 +423,9 @@ fn join_runs(runs: &[&TextRun]) -> String {
     s
 }
 
-fn build_rows(runs: &[TextRun]) -> Vec<Row<'_>> {
-    let mut rows: Vec<Row<'_>> = Vec::new();
-    for run in runs {
+fn build_rows<'a>(runs: &[&'a TextRun]) -> Vec<Row<'a>> {
+    let mut rows: Vec<Row<'a>> = Vec::new();
+    for &run in runs {
         if let Some(row) = rows.iter_mut().find(|row| {
             let row_size = segment_font_size(&row.runs);
             // Allow small superscripts/subscripts (<= 60% of line font size) to attach to their
@@ -407,6 +521,25 @@ fn prose_like(grid: &[Vec<Cell<'_>>]) -> bool {
     prose * 2 > total
 }
 
+/// True when a cell looks like wrapped prose continuing a sentence (starts with a lowercase
+/// letter and is either multi-word or a >= 5-char word, distinguishing prose from short units
+/// like `mm`, `kg`, `s`, `yes`, `no`).
+fn is_lowercase_prose_cell(cell: &Cell<'_>) -> bool {
+    let t = cell.text();
+    let t = t.trim_start();
+    let Some(first_word) = t.split_whitespace().next() else {
+        return false;
+    };
+    let Some(first_ch) = first_word.chars().next() else {
+        return false;
+    };
+    if !first_ch.is_ascii_lowercase() {
+        return false;
+    }
+    let words = t.split_whitespace().count();
+    words >= 2 || first_word.chars().count() >= 5
+}
+
 /// A grid of rows of equal width is a table when its columns are aligned and its cells are short.
 fn validate_table(
     grid: &[Vec<Cell<'_>>],
@@ -453,28 +586,48 @@ fn validate_table(
     if bbox.area() / page_box.area().max(1.0) > MAX_PROSE_PAGE_FRACTION && prose_like(grid) {
         return None;
     }
-    // Multi-column wrapped prose (e.g., 3- or 4-column marketing callouts) has body cells that
-    // continue sentences mid-clause (starting with lowercase letters) and almost no numeric data.
+    let digit_cells = grid
+        .iter()
+        .flatten()
+        .filter(|c| c.text().chars().any(|ch| ch.is_ascii_digit()))
+        .count();
+    // Multi-column wrapped prose (e.g., 2-, 3-, or 4-column callouts/infographics) has body cells
+    // that continue sentences mid-clause (starting with lowercase words).
     let body_cells: Vec<&Cell<'_>> = grid[1..].iter().flatten().collect();
     if body_cells.len() >= 2 {
-        let lowercase_starts = body_cells
+        let lowercase_prose = body_cells
             .iter()
-            .filter(|c| {
-                c.text()
-                    .trim_start()
-                    .chars()
-                    .next()
-                    .is_some_and(|ch| ch.is_ascii_lowercase())
-            })
+            .filter(|c| is_lowercase_prose_cell(c))
             .count();
-        let digit_cells = grid
-            .iter()
-            .flatten()
-            .filter(|c| c.text().chars().any(|ch| ch.is_ascii_digit()))
-            .count();
-        if lowercase_starts as f64 / body_cells.len() as f64 >= 0.35
-            && (digit_cells as f64 / total_cells as f64) < 0.15
-        {
+        if lowercase_prose as f64 / body_cells.len() as f64 >= 0.30 {
+            return None;
+        }
+        // Reject grids where any single column is continuous wrapped prose (such as a left-half
+        // table accidentally joined with right-column body text on the same baseline).
+        if grid.len() >= 4 {
+            for col in 0..cols {
+                let col_body: Vec<&Cell<'_>> = grid[1..].iter().map(|row| &row[col]).collect();
+                let lc = col_body
+                    .iter()
+                    .filter(|c| is_lowercase_prose_cell(c))
+                    .count();
+                let avg_words = col_body
+                    .iter()
+                    .map(|c| c.text().split_whitespace().count())
+                    .sum::<usize>() as f64
+                    / col_body.len() as f64;
+                if lc * 2 >= col_body.len() && avg_words >= 3.5 {
+                    return None;
+                }
+            }
+        }
+    }
+    // Reject 2-column digit-free directories/bios (e.g. parallel Name/Title/Affiliation columns)
+    // where both columns hold multi-word phrases rather than short label/value table cells.
+    if cols == 2 && digit_cells == 0 {
+        let m0 = median(grid.iter().map(|row| row[0].char_len() as f64).collect());
+        let m1 = median(grid.iter().map(|row| row[1].char_len() as f64).collect());
+        if m0 > 18.0 && m1 > 18.0 {
             return None;
         }
     }
@@ -592,7 +745,7 @@ fn drop_line_end_hyphen(runs: &mut Vec<&TextRun>) -> Option<TextRun> {
         return None;
     }
     let index = runs.iter().rposition(|run| !run.text.trim().is_empty())?;
-    if index == 0 || !matches!(runs[index].text.trim(), "-" | "‐") {
+    if index == 0 || !matches!(runs[index].text.trim(), "-" | "‐" | "\u{00ad}" | "\u{2011}") {
         return None;
     }
     let joins_word = runs[..index]
@@ -738,9 +891,33 @@ fn first_word_width_est(line: &Line, size: f64) -> f64 {
     chars as f64 * size * 0.55
 }
 
+fn block_bold_ratio(block: &Block) -> f64 {
+    let mut bold_chars = 0usize;
+    let mut total_chars = 0usize;
+    for line in &block.lines {
+        for r in &line.runs {
+            let n = r.text.trim().chars().count();
+            total_chars += n;
+            if r.bold {
+                bold_chars += n;
+            }
+        }
+    }
+    if total_chars == 0 {
+        0.0
+    } else {
+        bold_chars as f64 / total_chars as f64
+    }
+}
+
 fn block_is_bold(block: &Block) -> bool {
     let runs: Vec<&TextRun> = block.lines.iter().flat_map(|l| l.runs.iter()).collect();
     segment_is_bold(&runs)
+}
+
+fn ends_with_hyphen(text: &str) -> bool {
+    let t = text.trim_end();
+    t.ends_with('-') || t.ends_with('‐') || t.ends_with('\u{00ad}') || t.ends_with('\u{2011}')
 }
 
 fn is_short_numeric_cell(block: &Block, size: f64) -> bool {
@@ -832,6 +1009,22 @@ fn merges_block(prev: &Block, next: &Block, metrics: &ColumnMetrics) -> bool {
     if is_short_numeric_cell(prev, prev_size) && is_short_numeric_cell(next, next_size) {
         return false;
     }
+    // Keep a standalone bold single-line subheading separate from the non-bold paragraph below it.
+    if prev.lines.len() == 1
+        && block_bold_ratio(prev) >= 0.90
+        && block_bold_ratio(next) <= 0.15
+        && let Some(prev_line) = prev.lines.last()
+    {
+        let pt = line_text_trimmed(prev_line);
+        let words = pt.split_whitespace().count();
+        if (1..=14).contains(&words)
+            && !ends_with_hyphen(&pt)
+            && !pt.ends_with(',')
+            && !pt.ends_with(';')
+        {
+            return false;
+        }
+    }
     let max_gap = (metrics.typical_gap * 1.35 + 1.5)
         .max(0.35 * next_size)
         .min(1.45 * next_size);
@@ -840,30 +1033,44 @@ fn merges_block(prev: &Block, next: &Block, metrics: &ColumnMetrics) -> bool {
     if gap < -next_size || gap > max_gap || overlap / narrow < 0.3 {
         return false;
     }
-    // Check typographic paragraph break cues (first-line indent or short last line).
-    let col_w = metrics.col_right - metrics.col_left;
-    if metrics.para_lines >= 3
-        && col_w >= 12.0 * next_size
-        && let (Some(prev_line), Some(next_line)) = (prev.lines.last(), next.lines.first())
-    {
-        // First-line indent (including 1-em indents) on `next` when `prev_line` started at the
-        // column left margin.
-        if next_line.bbox.x0 > metrics.col_left + 0.75 * next_size
-            && (prev_line.bbox.x0 - metrics.col_left).abs() <= 0.45 * next_size
+    if let (Some(prev_line), Some(next_line)) = (prev.lines.last(), next.lines.first()) {
+        let prev_text = line_text_trimmed(prev_line);
+        let next_text = line_text_trimmed(next_line);
+        let ends_hyphen = ends_with_hyphen(&prev_text);
+        // Never glue a very short standalone label/line (e.g. "Standard" followed by "Text body")
+        // into the next line when both easily would have fit on one line and the next line begins
+        // a new capitalised phrase.
+        if prev.lines.len() == 1
+            && !ends_hyphen
+            && !prev_text.ends_with(',')
+            && !prev_text.ends_with(';')
+            && prev_line.bbox.width() < 6.0 * prev_size
+            && prev_line.bbox.width() + first_word_width_est(next_line, next_size)
+                < 10.0 * prev_size
+            && next_text.chars().next().is_some_and(|c| c.is_uppercase())
         {
             return false;
         }
-        // Word-wrap test: if the first word of `next` would easily have fit on `prev_line`,
-        // `prev_line` had a hard line/paragraph break.
-        let prev_text = line_text_trimmed(prev_line);
-        let ends_hyphen = prev_text.ends_with('-') || prev_text.ends_with('‐');
-        if !ends_hyphen && (prev_line.bbox.x0 - metrics.col_left).abs() <= 2.5 * next_size {
-            let first_w = first_word_width_est(next_line, next_size);
-            if prev_line.bbox.x1 + first_w + 2.0 * next_size < metrics.col_right
-                && (ends_sentence(&prev_text)
-                    || prev_line.bbox.x1 < metrics.col_left + col_w * 0.65)
+        // Check typographic paragraph break cues (first-line indent or short last line).
+        let col_w = metrics.col_right - metrics.col_left;
+        if metrics.para_lines >= 3 && col_w >= 12.0 * next_size {
+            // First-line indent (including 1-em indents) on `next` when `prev_line` started at the
+            // column left margin.
+            if next_line.bbox.x0 > metrics.col_left + 0.75 * next_size
+                && (prev_line.bbox.x0 - metrics.col_left).abs() <= 0.45 * next_size
             {
                 return false;
+            }
+            // Word-wrap test: if the first word of `next` would easily have fit on `prev_line`,
+            // `prev_line` had a hard line/paragraph break.
+            if !ends_hyphen && (prev_line.bbox.x0 - metrics.col_left).abs() <= 2.5 * next_size {
+                let first_w = first_word_width_est(next_line, next_size);
+                if prev_line.bbox.x1 + first_w + 2.0 * next_size < metrics.col_right
+                    && (ends_sentence(&prev_text)
+                        || prev_line.bbox.x1 < metrics.col_left + col_w * 0.65)
+                {
+                    return false;
+                }
             }
         }
     }
@@ -881,7 +1088,35 @@ fn push_merged(blocks: &mut Vec<Block>, block: Block, metrics: &ColumnMetrics) {
     blocks.push(block);
 }
 
-fn merge_sequence(blocks: Vec<Block>) -> Vec<Block> {
+/// Downgrade isolated footnote/attribution lines starting with `*`, `–`, or `—` when they have
+/// no adjacent `ListItem` sibling in the same column.
+fn downgrade_isolated_weak_markers(blocks: &mut [Block]) {
+    let is_list: Vec<bool> = blocks
+        .iter()
+        .map(|b| matches!(b.kind, BlockKind::ListItem))
+        .collect();
+    for i in 0..blocks.len() {
+        if !is_list[i] {
+            continue;
+        }
+        let has_prev = i > 0 && is_list[i - 1];
+        let has_next = i + 1 < blocks.len() && is_list[i + 1];
+        if has_prev || has_next {
+            continue;
+        }
+        let first_ch = blocks[i]
+            .lines
+            .first()
+            .map(line_text_trimmed)
+            .and_then(|t| t.chars().next());
+        if matches!(first_ch, Some('*' | '–' | '—')) {
+            blocks[i].kind = BlockKind::Paragraph;
+        }
+    }
+}
+
+fn merge_sequence(mut blocks: Vec<Block>) -> Vec<Block> {
+    downgrade_isolated_weak_markers(&mut blocks);
     let refs: Vec<&Block> = blocks.iter().collect();
     let metrics = compute_column_metrics(&refs);
     let mut merged = Vec::with_capacity(blocks.len());
@@ -891,7 +1126,62 @@ fn merge_sequence(blocks: Vec<Block>) -> Vec<Block> {
     merged
 }
 
-/// Find column clusters from narrow blocks, tolerating header/footer blocks that cross the gutter.
+/// Find the cleanest vertical X-valley splitting `group` into left and right columns, allowing a
+/// small number of stray/spanning blocks to cross the gutter when both sides are dense columns.
+fn find_valley_split(blocks: &[Block], group: &[usize], gutter: f64) -> Option<f64> {
+    if group.len() < 6 {
+        return None;
+    }
+    let mut xs: Vec<f64> = group
+        .iter()
+        .flat_map(|&i| [blocks[i].bbox.x0, blocks[i].bbox.x1])
+        .collect();
+    xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let max_cross = (group.len() / 6).clamp(1, 5);
+    let min_gap = (gutter * 0.5).max(3.5);
+    let mut best: Option<(usize, usize, f64)> = None; // (cross_n asc, min_side desc, mid)
+    for w in xs.windows(2) {
+        if w[1] - w[0] < 0.5 {
+            continue;
+        }
+        let mid = (w[0] + w[1]) / 2.0;
+        let mut left_n = 0usize;
+        let mut right_n = 0usize;
+        let mut max_left_x1 = f64::NEG_INFINITY;
+        let mut min_right_x0 = f64::INFINITY;
+        for &i in group {
+            let b = &blocks[i].bbox;
+            if b.x1 <= mid - gutter * 0.15 {
+                left_n += 1;
+                max_left_x1 = max_left_x1.max(b.x1);
+            } else if b.x0 >= mid + gutter * 0.15 {
+                right_n += 1;
+                min_right_x0 = min_right_x0.min(b.x0);
+            }
+        }
+        let cross_n = group.len() - left_n - right_n;
+        let min_side = left_n.min(right_n);
+        if left_n >= 3
+            && right_n >= 3
+            && cross_n <= max_cross
+            && cross_n * 4 <= min_side
+            && min_right_x0 - max_left_x1 >= min_gap
+        {
+            let center = (max_left_x1 + min_right_x0) / 2.0;
+            let better = match best {
+                None => true,
+                Some((bc, bs, _)) => cross_n < bc || (cross_n == bc && min_side > bs),
+            };
+            if better {
+                best = Some((cross_n, min_side, center));
+            }
+        }
+    }
+    best.map(|(_, _, mid)| mid)
+}
+
+/// Find column clusters from narrow blocks, tolerating header/footer and spanning blocks that
+/// cross the gutter (e.g. sidebars + 2-column academic papers).
 fn detect_columns(
     blocks: &[Block],
     content: &Rect,
@@ -902,7 +1192,8 @@ fn detect_columns(
     let max_width = content_width * COLUMN_WIDTH_FRACTION;
     let all_narrow: Vec<usize> = (0..blocks.len())
         .filter(|&i| {
-            blocks[i].bbox.width() <= max_width && !matches!(blocks[i].kind, BlockKind::Artifact)
+            blocks[i].bbox.width() <= max_width
+                && !matches!(blocks[i].kind, BlockKind::Artifact | BlockKind::Table)
         })
         .collect();
     if all_narrow.len() < 4 {
@@ -945,40 +1236,57 @@ fn detect_columns(
             right = right.max(blocks[i].bbox.x1);
         }
     }
-    // Fallback: if 1 stray body block bridges a clean gutter, try X-valley search across
-    // candidate right-edges allowing at most 1 crossing block when both sides have >= 3 blocks.
-    if splits.is_empty() && candidates.len() >= 8 {
-        let mut xs: Vec<f64> = candidates
-            .iter()
-            .flat_map(|&i| [blocks[i].bbox.x0, blocks[i].bbox.x1])
-            .collect();
-        xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        let mut best_valley: Option<(usize, f64)> = None;
-        for w in xs.windows(2) {
-            let mid = (w[0] + w[1]) / 2.0;
-            if w[1] - w[0] < 0.5 {
+    // Also apply X-valley search to any wide sub-region (for example when a sidebar split was
+    // clean but 1–3 spanning blocks bridged the main 2-column gutter, or when no zero-crossing
+    // gutter existed at all).
+    let mut queue: Vec<Vec<usize>> = if splits.is_empty() {
+        vec![candidates.clone()]
+    } else {
+        let mut buckets: Vec<Vec<usize>> = vec![Vec::new(); splits.len() + 1];
+        for &i in candidates {
+            let b = &blocks[i].bbox;
+            if splits.iter().any(|&sx| b.x0 < sx && b.x1 > sx) {
                 continue;
             }
-            let left_n = candidates
-                .iter()
-                .filter(|&&i| blocks[i].bbox.x1 <= mid - gutter * 0.25)
-                .count();
-            let right_n = candidates
-                .iter()
-                .filter(|&&i| blocks[i].bbox.x0 >= mid + gutter * 0.25)
-                .count();
-            let cross_n = candidates.len() - left_n - right_n;
-            if left_n >= 3 && right_n >= 3 && cross_n <= 1 {
-                let score = left_n.min(right_n);
-                if best_valley.is_none_or(|(best_s, _)| score > best_s) {
-                    best_valley = Some((score, mid));
-                }
-            }
+            let col = splits.iter().filter(|&&sx| b.x0 >= sx).count();
+            buckets[col].push(i);
         }
-        if let Some((_, mid)) = best_valley {
+        buckets
+    };
+    while let Some(group) = queue.pop() {
+        if splits.len() >= 6 || group.len() < 6 {
+            continue;
+        }
+        let gx0 = group
+            .iter()
+            .map(|&i| blocks[i].bbox.x0)
+            .fold(f64::INFINITY, f64::min);
+        let gx1 = group
+            .iter()
+            .map(|&i| blocks[i].bbox.x1)
+            .fold(f64::NEG_INFINITY, f64::max);
+        if gx1 - gx0 < content_width * 0.52 {
+            continue;
+        }
+        if let Some(mid) = find_valley_split(blocks, &group, gutter)
+            && splits.iter().all(|&sx| (sx - mid).abs() >= 30.0)
+        {
             splits.push(mid);
+            let left_g: Vec<usize> = group
+                .iter()
+                .copied()
+                .filter(|&i| blocks[i].bbox.x1 <= mid)
+                .collect();
+            let right_g: Vec<usize> = group
+                .iter()
+                .copied()
+                .filter(|&i| blocks[i].bbox.x0 >= mid)
+                .collect();
+            queue.push(left_g);
+            queue.push(right_g);
         }
     }
+    splits.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     if splits.is_empty() {
         return Vec::new();
     }
@@ -1041,6 +1349,31 @@ fn detect_columns(
     if tops <= bottoms {
         return Vec::new();
     }
+    // Reject tabular numeric grids (e.g. wide >6-column data tables that bypassed `detect_tables`):
+    // prose columns contain predominantly alphabetic sentences, not stacks of short numeric cells.
+    for cluster in &clusters {
+        let mut tabular_blocks = 0usize;
+        let mut alpha_counts: Vec<f64> = Vec::with_capacity(cluster.len());
+        for &i in cluster {
+            let t = blocks[i].text();
+            let t = t.trim();
+            let words = t.split_whitespace().count();
+            let alpha = t.chars().filter(|c| c.is_alphabetic()).count();
+            let has_num = t
+                .chars()
+                .any(|c| c.is_ascii_digit() || matches!(c, '%' | '/' | '·' | '<' | '>'));
+            alpha_counts.push(alpha as f64);
+            if (words <= 2 && has_num && alpha < 8)
+                || (blocks[i].bbox.width() < 75.0 && words <= 2 && alpha < 10)
+            {
+                tabular_blocks += 1;
+            }
+        }
+        let med_alpha = median(alpha_counts);
+        if tabular_blocks * 2 >= cluster.len() || (cluster.len() >= 5 && med_alpha < 10.0) {
+            return Vec::new();
+        }
+    }
     clusters
 }
 
@@ -1071,10 +1404,25 @@ fn horizontal_distance(range: &Rect, x: f64) -> f64 {
     }
 }
 
-/// Merge paragraph lines within each column, then emit blocks column-major.
-fn merge_and_order(blocks: Vec<Block>, clusters: &[Vec<usize>]) -> (Vec<Block>, Vec<BlockId>) {
+/// Merge paragraph lines within each column, then emit blocks column-major with XY-cut band
+/// ordering around full-width spanning blocks (titles, abstracts, spanning tables, footers).
+fn merge_and_order(
+    blocks: Vec<Block>,
+    clusters: &[Vec<usize>],
+    content_width: f64,
+) -> (Vec<Block>, Vec<BlockId>) {
     if clusters.is_empty() {
-        let ordered = merge_sequence(blocks);
+        let mut regular = Vec::with_capacity(blocks.len());
+        let mut art = Vec::new();
+        for b in blocks {
+            if matches!(b.kind, BlockKind::Artifact) {
+                art.push(b);
+            } else {
+                regular.push(b);
+            }
+        }
+        let mut ordered = merge_sequence(regular);
+        ordered.extend(art);
         let reading_order = ordered.iter().map(|block| block.id).collect();
         return (ordered, reading_order);
     }
@@ -1090,6 +1438,7 @@ fn merge_and_order(blocks: Vec<Block>, clusters: &[Vec<usize>]) -> (Vec<Block>, 
         })
         .collect();
     let mut owner: Vec<Option<usize>> = vec![None; slots.len()];
+    let mut artifact_indices: Vec<usize> = Vec::new();
     for (column, cluster) in clusters.iter().enumerate() {
         for &i in cluster {
             owner[i] = Some(column);
@@ -1099,7 +1448,12 @@ fn merge_and_order(blocks: Vec<Block>, clusters: &[Vec<usize>]) -> (Vec<Block>, 
         if owner[i].is_some() {
             continue;
         }
-        let bbox = slots[i].as_ref().expect("block exists").bbox;
+        let blk = slots[i].as_ref().expect("block exists");
+        if matches!(blk.kind, BlockKind::Artifact) {
+            artifact_indices.push(i);
+            continue;
+        }
+        let bbox = blk.bbox;
         let hits: Vec<(f64, usize)> = ranges
             .iter()
             .enumerate()
@@ -1126,22 +1480,16 @@ fn merge_and_order(blocks: Vec<Block>, clusters: &[Vec<usize>]) -> (Vec<Block>, 
             _ => None,
         };
     }
-    let mut column_indices: Vec<Vec<usize>> = vec![Vec::new(); clusters.len()];
+    let mut col_raw: Vec<Vec<usize>> = vec![Vec::new(); clusters.len()];
     let mut spanning: Vec<usize> = Vec::new();
     for (i, column) in owner.into_iter().enumerate() {
+        if artifact_indices.contains(&i) {
+            continue;
+        }
         match column {
-            Some(column) => column_indices[column].push(i),
+            Some(column) => col_raw[column].push(i),
             None => spanning.push(i),
         }
-    }
-    let mut columns: Vec<Vec<Block>> = Vec::with_capacity(clusters.len());
-    for mut list in column_indices {
-        sort_top_down(&slots, &mut list);
-        let seq: Vec<Block> = list
-            .into_iter()
-            .map(|i| slots[i].take().expect("block exists"))
-            .collect();
-        columns.push(merge_sequence(seq));
     }
     sort_top_down(&slots, &mut spanning);
     let wide_seq: Vec<Block> = spanning
@@ -1149,54 +1497,367 @@ fn merge_and_order(blocks: Vec<Block>, clusters: &[Vec<usize>]) -> (Vec<Block>, 
         .map(|i| slots[i].take().expect("block exists"))
         .collect();
     let wide = merge_sequence(wide_seq);
-    // Spanning blocks above the columns belong at their vertical position in column 0; spanning
-    // blocks strictly below all columns belong at the end of the last column.
-    let cols_bottom = columns
+
+    // Partition spanning blocks into true horizontal band dividers (top/bottom wide blocks or
+    // middle full-width tables/headings/blocks that do not vertically collide with column text)
+    // versus overlapping stray wide blocks (placed in column 0 at their vertical position).
+    let cols_top = col_raw
         .iter()
         .flatten()
-        .map(|b| b.bbox.y0)
+        .map(|&i| slots[i].as_ref().expect("block exists").bbox.y1)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let cols_bottom = col_raw
+        .iter()
+        .flatten()
+        .map(|&i| slots[i].as_ref().expect("block exists").bbox.y0)
         .fold(f64::INFINITY, f64::min);
-    let mut top_wide = Vec::new();
-    let mut bottom_wide = Vec::new();
+
+    let mut dividers: Vec<Block> = Vec::new();
+    let mut fallback_col0: Vec<Block> = Vec::new();
     for b in wide {
-        if b.bbox.y1 <= cols_bottom {
-            bottom_wide.push(b);
+        let is_above = b.bbox.y0 >= cols_top - 2.0;
+        let is_below = b.bbox.y1 <= cols_bottom + 2.0;
+        let is_clean_middle = if !is_above && !is_below {
+            let structural = matches!(b.kind, BlockKind::Table | BlockKind::Heading { .. })
+                || b.bbox.width() >= content_width * 0.65;
+            let no_y_collision = col_raw.iter().flatten().all(|&i| {
+                let cb = &slots[i].as_ref().expect("block exists").bbox;
+                let cy = (cb.y0 + cb.y1) / 2.0;
+                cy >= b.bbox.y1 - 1.0 || cy <= b.bbox.y0 + 1.0
+            });
+            structural && no_y_collision
         } else {
-            top_wide.push(b);
+            false
+        };
+        if is_above || is_below || is_clean_middle {
+            dividers.push(b);
+        } else {
+            fallback_col0.push(b);
         }
     }
-    if let Some(first) = columns.first_mut() {
-        first.extend(top_wide);
-        first.sort_by(|a, b| {
-            b.bbox
-                .y1
-                .partial_cmp(&a.bbox.y1)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| {
-                    a.bbox
-                        .x0
-                        .partial_cmp(&b.bbox.x0)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                })
-        });
+    dividers.sort_by(|a, b| {
+        b.bbox
+            .y1
+            .partial_cmp(&a.bbox.y1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| {
+                a.bbox
+                    .x0
+                    .partial_cmp(&b.bbox.x0)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+    });
+
+    // Materialize column blocks grouped into horizontal bands separated by `dividers`.
+    let n_bands = dividers.len() + 1;
+    let mut band_cols: Vec<Vec<Vec<Block>>> = vec![vec![Vec::new(); clusters.len()]; n_bands];
+    for (col_idx, list) in col_raw.into_iter().enumerate() {
+        for i in list {
+            let blk = slots[i].take().expect("block exists");
+            let cy = (blk.bbox.y0 + blk.bbox.y1) / 2.0;
+            let band = dividers
+                .iter()
+                .position(|d| cy > (d.bbox.y0 + d.bbox.y1) / 2.0)
+                .unwrap_or(dividers.len());
+            band_cols[band][col_idx].push(blk);
+        }
     }
-    if let Some(last) = columns.last_mut() {
-        last.extend(bottom_wide);
+    for blk in fallback_col0 {
+        let cy = (blk.bbox.y0 + blk.bbox.y1) / 2.0;
+        let band = dividers
+            .iter()
+            .position(|d| cy > (d.bbox.y0 + d.bbox.y1) / 2.0)
+            .unwrap_or(dividers.len());
+        band_cols[band][0].push(blk);
     }
+
     let mut ordered = Vec::with_capacity(slots.len());
     let mut reading_order = Vec::with_capacity(slots.len());
-    for (column, mut blocks) in columns.into_iter().enumerate() {
-        for mut block in blocks.drain(..) {
-            block.column = column as u16;
-            reading_order.push(block.id);
-            ordered.push(block);
+    // When a page has a narrow left marginalia sidebar (< 22% of width) alongside a wide main
+    // column (> 2.5x wider, e.g. journal front-page metadata beside the title/summary), emit the
+    // main column first so the article title and abstract precede the marginalia.
+    let col_order: Vec<usize> = if clusters.len() == 2
+        && ranges[0].width() < content_width * 0.22
+        && ranges[1].width() > ranges[0].width() * 2.5
+    {
+        vec![1, 0]
+    } else {
+        (0..clusters.len()).collect()
+    };
+    let mut div_iter = dividers.into_iter();
+    for cols_in_band in band_cols {
+        let mut band_slots: Vec<Option<Vec<Block>>> = cols_in_band.into_iter().map(Some).collect();
+        for (out_col, &src_col) in col_order.iter().enumerate() {
+            let Some(mut seq) = band_slots[src_col].take() else {
+                continue;
+            };
+            if seq.is_empty() {
+                continue;
+            }
+            seq.sort_by(|a, b| {
+                b.bbox
+                    .y1
+                    .partial_cmp(&a.bbox.y1)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| {
+                        a.bbox
+                            .x0
+                            .partial_cmp(&b.bbox.x0)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
+            });
+            for mut block in merge_sequence(seq) {
+                block.column = out_col as u16;
+                reading_order.push(block.id);
+                ordered.push(block);
+            }
         }
+        if let Some(mut div) = div_iter.next() {
+            div.column = 0;
+            reading_order.push(div.id);
+            ordered.push(div);
+        }
+    }
+    for i in artifact_indices {
+        let mut block = slots[i].take().expect("block exists");
+        block.column = 0;
+        reading_order.push(block.id);
+        ordered.push(block);
     }
     (ordered, reading_order)
 }
 
-/// Analyse one page's runs. The runs must be in content order; reading order is computed here.
-pub fn analyze(page: PageIndex, runs: &[TextRun]) -> PageAnalysis {
+/// Detect IRS / printer-proof bleed slug rows that sit outside the visible page area when no
+/// explicit `/CropBox` was supplied by the caller.
+fn is_bleed_slug_text(text: &str) -> bool {
+    let t = text.trim();
+    t.contains("Userid:")
+        || t.contains("AH XSL/XML")
+        || t.contains("Fileid:")
+        || (t.contains("Schema:") && (t.contains("Leadpct:") || t.contains("Pt. size:")))
+        || t.contains("The type and rule above prints on all proofs")
+        || t.contains("MUST be removed before printing")
+}
+
+/// Remove printer-proof bleed rows from the top of the page, returning their runs as artifacts.
+fn strip_bleed_slug_rows(rows: &mut Vec<Row<'_>>, artifacts: &mut Vec<TextRun>) {
+    let check_n = rows.len().min(6);
+    let mut lowest_slug_idx: Option<usize> = None;
+    for (idx, row) in rows.iter().take(check_n).enumerate() {
+        let txt = join_runs(&row.runs);
+        if is_bleed_slug_text(&txt) {
+            lowest_slug_idx = Some(idx);
+        }
+    }
+    if let Some(last_slug) = lowest_slug_idx {
+        // Every row at or above the lowest bleed slug row is part of the top proof slug band.
+        for row in rows.drain(0..=last_slug) {
+            for run in row.runs {
+                artifacts.push(run.clone());
+            }
+        }
+    }
+}
+
+/// Pre-detect strong vertical column gutters directly from row cell gaps so line segmentation
+/// never merges tight academic columns or sidebars across an 7–11pt gutter.
+fn detect_row_gutters(rows: &[Row<'_>], content: &Rect, content_width: f64) -> Vec<f64> {
+    let content_height = content.height();
+    let top_cut = content.y1 - 0.08 * content_height;
+    let bot_cut = content.y0 + 0.08 * content_height;
+    let body_rows: Vec<&Row<'_>> = rows
+        .iter()
+        .filter(|r| r.baseline <= top_cut && r.baseline >= bot_cut)
+        .collect();
+    if body_rows.len() < 8 {
+        return Vec::new();
+    }
+    let row_chunks: Vec<Vec<(f64, f64)>> = body_rows
+        .iter()
+        .map(|r| {
+            row_cells(r)
+                .into_iter()
+                .map(|c| (c.bbox.x0, c.bbox.x1))
+                .collect()
+        })
+        .collect();
+    let lo = content.x0 + 0.10 * content_width;
+    let hi = content.x1 - 0.10 * content_width;
+    let mut candidates: Vec<f64> = Vec::new();
+    for chunks in &row_chunks {
+        for w in chunks.windows(2) {
+            let gap = w[1].0 - w[0].1;
+            if gap >= 5.0 {
+                let mid = (w[0].1 + w[1].0) / 2.0;
+                if mid >= lo && mid <= hi {
+                    candidates.push(mid);
+                }
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    candidates.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    candidates.dedup_by(|a, b| (*a - *b).abs() < 2.0);
+
+    let mut scored: Vec<(usize, f64)> = Vec::new();
+    for x in candidates {
+        let mut split_rows = 0usize;
+        let mut cross_rows = 0usize;
+        for chunks in &row_chunks {
+            let has_left = chunks.iter().any(|&(x0, _)| x0 < x);
+            let has_right = chunks.iter().any(|&(_, x1)| x1 > x);
+            if !has_left || !has_right {
+                continue;
+            }
+            let crosses_chunk = chunks.iter().any(|&(x0, x1)| x0 < x - 1.0 && x1 > x + 1.0);
+            if crosses_chunk {
+                cross_rows += 1;
+                continue;
+            }
+            let clean_gap = chunks
+                .windows(2)
+                .any(|w| w[0].1 <= x + 1.0 && w[1].0 >= x - 1.0 && w[1].0 - w[0].1 >= 5.0);
+            if clean_gap {
+                split_rows += 1;
+            } else {
+                cross_rows += 1;
+            }
+        }
+        if split_rows >= 5 && split_rows >= cross_rows * 3 {
+            scored.push((split_rows, x));
+        }
+    }
+    scored.sort_by_key(|a| std::cmp::Reverse(a.0));
+    let mut gutters: Vec<f64> = Vec::new();
+    for (_, x) in scored {
+        if gutters.iter().all(|&gx| (gx - x).abs() >= 55.0) {
+            gutters.push(x);
+            if gutters.len() >= 3 {
+                break;
+            }
+        }
+    }
+    gutters.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    gutters
+}
+
+/// Demote merged headings that turned out to be multi-line / multi-sentence lead paragraphs
+/// (such as large-font introductory callouts or pull quotes), while keeping 2–3 line article
+/// titles that do not read as sentences.
+fn demote_prose_headings(blocks: &mut [Block]) {
+    for b in blocks.iter_mut() {
+        if !matches!(b.kind, BlockKind::Heading { .. }) {
+            continue;
+        }
+        let text = b.text();
+        let t = text.trim();
+        let chars = t.chars().count();
+        let words = t.split_whitespace().count();
+        let prose_merged = b.lines.len() >= 4
+            || chars > 220
+            || contains_multi_sentence(t)
+            || (t.ends_with('.') && words >= 10);
+        if prose_merged {
+            b.kind = BlockKind::Paragraph;
+        }
+    }
+}
+
+/// Promote standalone bold near-body headings (strictly larger than body font size, between
+/// `1.05x` and `1.15x` of median — e.g. Word's 12pt bold Heading 3 over 11pt body) when they
+/// immediately precede non-bold prose, a list, or a table in the same column.
+fn promote_bold_subheadings(blocks: &mut [Block], median: f64, larger_heading_tiers: usize) {
+    let mut bold_chars = 0usize;
+    let mut total_chars = 0usize;
+    for b in blocks.iter() {
+        if matches!(b.kind, BlockKind::Artifact) {
+            continue;
+        }
+        for line in &b.lines {
+            for r in &line.runs {
+                let n = r.text.trim().chars().count();
+                total_chars += n;
+                if r.bold {
+                    bold_chars += n;
+                }
+            }
+        }
+    }
+    if total_chars == 0 || (bold_chars as f64 / total_chars as f64) >= 0.35 {
+        return;
+    }
+    let level = (larger_heading_tiers as u8 + 1).clamp(1, 6);
+    let mut promote = vec![false; blocks.len()];
+    for i in 0..blocks.len() {
+        let b = &blocks[i];
+        if !matches!(b.kind, BlockKind::Paragraph) || b.lines.len() > 2 {
+            continue;
+        }
+        let sz = block_size(b);
+        if sz < median * 1.05 {
+            continue;
+        }
+        if block_bold_ratio(b) < 0.90 {
+            continue;
+        }
+        let text = b.text();
+        let t = text.trim();
+        let chars = t.chars().count();
+        let words = t.split_whitespace().count();
+        let alpha = t.chars().filter(|c| c.is_alphabetic()).count();
+        if !(3..=110).contains(&chars) || !(1..=14).contains(&words) || alpha < 3 {
+            continue;
+        }
+        if t.ends_with('.')
+            || t.ends_with(',')
+            || t.ends_with(';')
+            || t.ends_with(':')
+            || t.contains("....")
+            || t.contains(". . . .")
+        {
+            continue;
+        }
+        let Some(next) = blocks[i + 1..]
+            .iter()
+            .find(|nb| !matches!(nb.kind, BlockKind::Artifact) && nb.column == b.column)
+        else {
+            continue;
+        };
+        let followed_by_body = match next.kind {
+            BlockKind::ListItem | BlockKind::Table => true,
+            BlockKind::Paragraph => {
+                if block_bold_ratio(next) > 0.30 {
+                    false
+                } else {
+                    let nt = next.text();
+                    let nt = nt.trim();
+                    let nwords = nt.split_whitespace().count();
+                    let ends_sent = nt.ends_with('.')
+                        || nt.ends_with('?')
+                        || nt.ends_with('!')
+                        || nt.ends_with(':');
+                    nwords >= 12 || (nwords >= 5 && ends_sent)
+                }
+            }
+            _ => false,
+        };
+        if followed_by_body {
+            promote[i] = true;
+        }
+    }
+    for (i, yes) in promote.into_iter().enumerate() {
+        if yes {
+            blocks[i].kind = BlockKind::Heading { level };
+        }
+    }
+}
+
+/// Analyse one page's runs with an optional visible `/CropBox`. Runs whose bounding box does not
+/// intersect `crop_box` (with 2pt tolerance) and whitespace-only runs are marked as
+/// `BlockKind::Artifact`.
+pub fn analyze_page(page: PageIndex, runs: &[TextRun], crop_box: Option<Rect>) -> PageAnalysis {
     if runs.is_empty() {
         return PageAnalysis {
             page,
@@ -1205,9 +1866,59 @@ pub fn analyze(page: PageIndex, runs: &[TextRun]) -> PageAnalysis {
             reading_order: Vec::new(),
         };
     }
-    let median = median_size(runs);
-    let distinct = heading_sizes(runs, median);
-    let rows = build_rows(runs);
+    let visible = crop_box.map(|cb| Rect::new(cb.x0 - 2.0, cb.y0 - 2.0, cb.x1 + 2.0, cb.y1 + 2.0));
+    let mut active: Vec<&TextRun> = Vec::with_capacity(runs.len());
+    let mut artifacts: Vec<TextRun> = Vec::new();
+    for run in runs {
+        if run.text.trim().is_empty() {
+            artifacts.push(run.clone());
+            continue;
+        }
+        if let Some(vis) = visible
+            && !run.bbox.intersects(&vis)
+        {
+            artifacts.push(run.clone());
+            continue;
+        }
+        active.push(run);
+    }
+
+    let mut rows = build_rows(&active);
+    if crop_box.is_none() {
+        strip_bleed_slug_rows(&mut rows, &mut artifacts);
+    }
+    if rows.is_empty() {
+        let mut blocks = Vec::new();
+        if !artifacts.is_empty() {
+            let mut bbox = artifacts[0].bbox;
+            for run in &artifacts[1..] {
+                bbox = bbox.union(&run.bbox);
+            }
+            let lines: Vec<Line> = artifacts
+                .iter()
+                .map(|run| line_from_runs(&[run], run.origin.y))
+                .collect();
+            blocks.push(Block {
+                id: BlockId(0),
+                kind: BlockKind::Artifact,
+                bbox,
+                lines,
+                images: Vec::new(),
+                column: 0,
+            });
+        }
+        let reading_order = blocks.iter().map(|b| b.id).collect();
+        return PageAnalysis {
+            page,
+            blocks,
+            tables: Vec::new(),
+            reading_order,
+        };
+    }
+
+    let active_after: Vec<&TextRun> = rows.iter().flat_map(|r| r.runs.iter().copied()).collect();
+    let median = median_size_refs(&active_after);
+    let distinct = heading_sizes_refs(&active_after, median);
     let left = rows
         .iter()
         .flat_map(|row| row.runs.iter())
@@ -1235,11 +1946,11 @@ pub fn analyze(page: PageIndex, runs: &[TextRun]) -> PageAnalysis {
         y1: top,
     };
     let content_width = (right - left).max(1.0);
-    let gutter = (content_width * GUTTER_FRACTION).max(4.0);
+    let gutter = (content_width * GUTTER_FRACTION).max(4.5);
+    let row_gutters = detect_row_gutters(&rows, &content, content_width);
     let regions = detect_tables(&rows, median, content_width, &content);
 
     let mut blocks: Vec<Block> = Vec::new();
-    let mut artifacts: Vec<TextRun> = Vec::new();
     let mut next_region = 0usize;
     let mut r = 0usize;
     while r < rows.len() {
@@ -1282,12 +1993,20 @@ pub fn analyze(page: PageIndex, runs: &[TextRun]) -> PageAnalysis {
         for cell in &cells {
             let cell_sz = cell.size().max(1.0);
             let line_sz = previous_size.max(cell_sz);
-            let seg_gap = (line_sz * 1.1).clamp(4.0, gutter.max(line_sz * 0.9));
+            let seg_gap = (line_sz * 0.88).clamp(4.0, gutter.max(line_sz * 0.88));
             if let Some(prev_right) = previous_right
-                && cell.bbox.x0 - prev_right > seg_gap
                 && !previous_marker
             {
-                segments.push(std::mem::take(&mut current));
+                let gap = cell.bbox.x0 - prev_right;
+                let crosses_gutter = gap >= 4.5
+                    && row_gutters
+                        .iter()
+                        .any(|&gx| prev_right <= gx + 1.0 && cell.bbox.x0 >= gx - 1.0);
+                let style_jump = (cell_sz - previous_size).abs() >= 1.5
+                    && gap > 0.60 * previous_size.min(cell_sz);
+                if gap > seg_gap || crosses_gutter || style_jump {
+                    segments.push(std::mem::take(&mut current));
+                }
             }
             current.extend(cell.runs.iter().copied());
             previous_right = Some(cell.bbox.x1);
@@ -1314,7 +2033,7 @@ pub fn analyze(page: PageIndex, runs: &[TextRun]) -> PageAnalysis {
                 && let Some(level) = heading_level(size, median, &distinct)
             {
                 BlockKind::Heading { level }
-            } else if is_list_marker(&text).is_some() {
+            } else if is_list_item_line(&text).is_some() {
                 BlockKind::ListItem
             } else {
                 BlockKind::Paragraph
@@ -1346,7 +2065,9 @@ pub fn analyze(page: PageIndex, runs: &[TextRun]) -> PageAnalysis {
     }
 
     let clusters = detect_columns(&blocks, &content, content_width, content.height(), gutter);
-    let (blocks, reading_order) = merge_and_order(blocks, &clusters);
+    let (mut blocks, reading_order) = merge_and_order(blocks, &clusters, content_width);
+    demote_prose_headings(&mut blocks);
+    promote_bold_subheadings(&mut blocks, median, distinct.len());
     let tables = regions.into_iter().map(|region| region.model).collect();
     PageAnalysis {
         page,
@@ -1354,6 +2075,11 @@ pub fn analyze(page: PageIndex, runs: &[TextRun]) -> PageAnalysis {
         tables,
         reading_order,
     }
+}
+
+/// Analyse one page's runs. The runs must be in content order; reading order is computed here.
+pub fn analyze(page: PageIndex, runs: &[TextRun]) -> PageAnalysis {
+    analyze_page(page, runs, None)
 }
 
 /// Union of all block boxes, for reporting.
@@ -1697,5 +2423,243 @@ mod tests {
             .collect();
         assert_eq!(headings.len(), 1);
         assert_eq!(headings[0].lines.len(), 2);
+    }
+
+    #[test]
+    fn crop_box_marks_out_of_bounds_bleed_runs_as_artifacts() {
+        let crop = Rect::new(0.0, 0.0, 612.0, 792.0);
+        let runs = vec![
+            wide_run(
+                "Page 1 of 28 8:55 - 5-Feb-2026",
+                42.0,
+                873.0,
+                200.0,
+                14.0,
+                0,
+            ),
+            wide_run("Publication 502", 42.0, 704.0, 130.0, 18.0, 1),
+            wide_run(
+                "Medical and dental expenses body paragraph text here.",
+                42.0,
+                660.0,
+                320.0,
+                10.0,
+                2,
+            ),
+        ];
+        let analysis = analyze_page(0, &runs, Some(crop));
+        assert!(analysis.blocks.iter().any(|b| {
+            matches!(b.kind, BlockKind::Artifact) && b.text().contains("Page 1 of 28")
+        }));
+        let h1s: Vec<_> = analysis
+            .blocks
+            .iter()
+            .filter(|b| matches!(b.kind, BlockKind::Heading { level: 1 }))
+            .collect();
+        assert_eq!(h1s.len(), 1);
+        assert!(h1s[0].text().contains("Publication 502"));
+    }
+
+    #[test]
+    fn strips_bleed_slug_rows_without_crop_box() {
+        let runs = vec![
+            wide_run("Userid: CPM", 145.0, 908.0, 60.0, 10.0, 0),
+            wide_run("AH XSL/XML Fileid: source", 45.0, 892.0, 180.0, 15.0, 1),
+            wide_run(
+                "Page 1 of 27 8:55 - 5-Feb-2026",
+                42.0,
+                873.0,
+                200.0,
+                14.0,
+                2,
+            ),
+            wide_run(
+                "The type and rule above prints on all proofs.",
+                42.0,
+                847.0,
+                280.0,
+                9.0,
+                3,
+            ),
+            wide_run("Publication 502", 42.0, 704.0, 130.0, 18.0, 4),
+            wide_run(
+                "Body text explaining deductions.",
+                42.0,
+                660.0,
+                220.0,
+                10.0,
+                5,
+            ),
+        ];
+        let analysis = analyze(0, &runs);
+        let art = analysis
+            .blocks
+            .iter()
+            .find(|b| matches!(b.kind, BlockKind::Artifact))
+            .expect("artifact block");
+        assert!(art.text().contains("Userid: CPM"));
+        assert!(art.text().contains("Page 1 of 27"));
+        let h1s: Vec<_> = analysis
+            .blocks
+            .iter()
+            .filter(|b| matches!(b.kind, BlockKind::Heading { level: 1 }))
+            .collect();
+        assert_eq!(h1s.len(), 1);
+        assert_eq!(h1s[0].text(), "Publication 502");
+    }
+
+    #[test]
+    fn short_page_heading_and_standalone_labels_stay_distinct() {
+        // Heading has more chars than body on a 2-line page (f3957938 pattern).
+        let runs = vec![
+            wide_run(
+                "One or more standard types are remapped",
+                56.8,
+                706.0,
+                366.8,
+                18.2,
+                0,
+            ),
+            wide_run(
+                "Standard tags shall not be remapped.",
+                56.8,
+                685.0,
+                180.0,
+                12.0,
+                1,
+            ),
+        ];
+        let a = analyze(0, &runs);
+        assert!(matches!(a.blocks[0].kind, BlockKind::Heading { level: 1 }));
+        assert!(matches!(a.blocks[1].kind, BlockKind::Paragraph));
+
+        // Very short standalone lines ("Standard" / "Text body") must not merge (34e6e80b).
+        let runs2 = vec![
+            wide_run("Rolemap", 56.8, 706.0, 76.8, 18.2, 0),
+            wide_run("Standard", 56.8, 685.0, 42.6, 12.0, 1),
+            wide_run("Text body", 56.8, 671.0, 48.1, 12.0, 2),
+        ];
+        let a2 = analyze(0, &runs2);
+        assert_eq!(a2.blocks.len(), 3);
+        assert!(matches!(a2.blocks[0].kind, BlockKind::Heading { level: 1 }));
+        assert_eq!(a2.blocks[1].text(), "Standard");
+        assert_eq!(a2.blocks[2].text(), "Text body");
+    }
+
+    #[test]
+    fn rejects_bare_dashes_wrapped_numbers_and_isolated_footnotes_as_list_items() {
+        let runs = vec![
+            wide_run("–", 200.0, 700.0, 6.0, 10.0, 0),
+            wide_run(
+                "841) scenarios limiting the cohorts",
+                72.0,
+                680.0,
+                200.0,
+                10.0,
+                1,
+            ),
+            wide_run("* denotes Executive Director", 72.0, 640.0, 160.0, 10.0, 2),
+        ];
+        let a = analyze(0, &runs);
+        assert!(
+            a.blocks
+                .iter()
+                .all(|b| !matches!(b.kind, BlockKind::ListItem)),
+            "{:?}",
+            a.blocks
+                .iter()
+                .map(|b| (&b.kind, b.text()))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn splits_tight_academic_sidebar_and_orders_main_column_first() {
+        let mut runs = Vec::new();
+        let mut s = 0u32;
+        // Main column (x=119..558) with title + summary; narrow left sidebar (x=35..110.6), gap=8.5pt.
+        runs.push(wide_run("Article Title Here", 119.1, 660.0, 260.0, 18.0, s));
+        s += 1;
+        for i in 0..8 {
+            let y = 560.0 - i as f64 * 12.0;
+            runs.push(wide_run("Journal meta", 45.0, y, 65.6, 6.5, s));
+            s += 1;
+            runs.push(wide_run(
+                "Summary paragraph body sentence filling the wide main column cleanly.",
+                119.1,
+                y,
+                439.0,
+                9.0,
+                s,
+            ));
+            s += 1;
+        }
+        let a = analyze(0, &runs);
+        assert!(
+            a.blocks
+                .iter()
+                .all(|b| !b.text().contains("Journal metaSummary"))
+        );
+        // Title and main summary must precede the left marginalia sidebar.
+        let title_pos = a
+            .blocks
+            .iter()
+            .position(|b| b.text().contains("Article Title"))
+            .unwrap();
+        let side_pos = a
+            .blocks
+            .iter()
+            .position(|b| b.text().contains("Journal meta"))
+            .unwrap();
+        assert!(
+            title_pos < side_pos,
+            "title_pos={title_pos} side_pos={side_pos}"
+        );
+    }
+
+    #[test]
+    fn promotes_bold_near_body_heading_and_demotes_multi_sentence_lead_prose() {
+        let mut sub = wide_run("Operational Overview", 72.0, 620.0, 120.0, 11.0, 1);
+        sub.bold = true;
+        let runs = vec![
+            wide_run(
+                "Active travel is not complicated in principle. People walking and cycling benefit daily.",
+                72.0,
+                700.0,
+                420.0,
+                14.0,
+                0,
+            ),
+            sub,
+            wide_run(
+                "The company operates across three regions and reports audited results annually.",
+                72.0,
+                600.0,
+                400.0,
+                10.0,
+                2,
+            ),
+            wide_run(
+                "Additional body text establishes ten point as the clear median reading font size.",
+                72.0,
+                586.0,
+                400.0,
+                10.0,
+                3,
+            ),
+        ];
+        let a = analyze(0, &runs);
+        let lead = a
+            .blocks
+            .iter()
+            .find(|b| b.text().starts_with("Active travel"))
+            .unwrap();
+        assert!(matches!(lead.kind, BlockKind::Paragraph));
+        let heading = a
+            .blocks
+            .iter()
+            .find(|b| b.text().contains("Operational Overview"))
+            .unwrap();
+        assert!(matches!(heading.kind, BlockKind::Heading { .. }));
     }
 }

@@ -214,12 +214,13 @@ fn page_resources<'a>(doc: &'a Document, page: &'a Dict) -> Option<&'a Dict> {
     None
 }
 
-/// Resolve `/MediaBox` on a page, walking `/Parent` `/Pages` nodes when inherited.
-fn page_media_box(doc: &Document, page: &Dict) -> Rect {
+/// Resolve a page box entry (such as `/CropBox` or `/MediaBox`), walking `/Parent` `/Pages`
+/// nodes when inherited, and normalizing coordinates so `x0 <= x1` and `y0 <= y1`.
+fn inherited_page_box(doc: &Document, page: &Dict, key: &str) -> Option<Rect> {
     let mut cur = page;
     for _ in 0..32 {
         if let Some(a) = cur
-            .get("MediaBox")
+            .get(key)
             .map(|o| doc.resolve(o))
             .and_then(|o| o.as_array())
         {
@@ -232,7 +233,12 @@ fn page_media_box(doc: &Document, page: &Dict) -> Rect {
                 })
                 .collect();
             if v.len() == 4 {
-                return Rect::new(v[0], v[1], v[2], v[3]);
+                return Some(Rect::new(
+                    v[0].min(v[2]),
+                    v[1].min(v[3]),
+                    v[0].max(v[2]),
+                    v[1].max(v[3]),
+                ));
             }
         }
         let Some(parent) = cur
@@ -244,7 +250,27 @@ fn page_media_box(doc: &Document, page: &Dict) -> Rect {
         };
         cur = parent;
     }
-    Rect::new(0.0, 0.0, 612.0, 792.0)
+    None
+}
+
+/// Resolve `/MediaBox` on a page, walking `/Parent` `/Pages` nodes when inherited.
+fn page_media_box(doc: &Document, page: &Dict) -> Rect {
+    inherited_page_box(doc, page, "MediaBox").unwrap_or_else(|| Rect::new(0.0, 0.0, 612.0, 792.0))
+}
+
+/// Resolve the visible crop box of a page (inheriting `/CropBox`, falling back to `/MediaBox`,
+/// and intersecting `/CropBox` with `/MediaBox` when both are present per ISO 32000-1 §14.11.2.1).
+pub fn page_crop_box(doc: &Document, page_index: u32) -> Option<Rect> {
+    let page_num = doc.pages().get(page_index as usize).copied()?;
+    let page = doc.get(page_num)?.as_dict()?;
+    let crop = inherited_page_box(doc, page, "CropBox");
+    let media = inherited_page_box(doc, page, "MediaBox");
+    match (crop, media) {
+        (Some(c), Some(m)) => c.intersection(&m).or(Some(c)),
+        (Some(c), None) => Some(c),
+        (None, Some(m)) => Some(m),
+        (None, None) => Some(Rect::new(0.0, 0.0, 612.0, 792.0)),
+    }
 }
 
 fn glyph_to_string(glyph: &str) -> Option<String> {
@@ -926,8 +952,32 @@ pub fn extract(doc: &Document, page_index: u32) -> Result<Vec<TextRun>, Error> {
     Ok(runs)
 }
 
-/// Images drawn with `Do` on a page, in content order. The bbox is the page box until the
-/// layout engine refines it (M2).
+/// Transform the image unit square `[0,0]..[1,1]` through `ctm` to user space.
+fn image_bbox_from_ctm(ctm: [f64; 6]) -> Option<Rect> {
+    let corners = [
+        (ctm[4], ctm[5]),
+        (ctm[0] + ctm[4], ctm[1] + ctm[5]),
+        (ctm[2] + ctm[4], ctm[3] + ctm[5]),
+        (ctm[0] + ctm[2] + ctm[4], ctm[1] + ctm[3] + ctm[5]),
+    ];
+    let mut x0 = f64::INFINITY;
+    let mut y0 = f64::INFINITY;
+    let mut x1 = f64::NEG_INFINITY;
+    let mut y1 = f64::NEG_INFINITY;
+    for (x, y) in corners {
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        x0 = x0.min(x);
+        y0 = y0.min(y);
+        x1 = x1.max(x);
+        y1 = y1.max(y);
+    }
+    Some(Rect::new(x0, y0, x1, y1))
+}
+
+/// Images drawn with `Do` on a page, in content order, with user-space bounding boxes computed
+/// by transforming the unit square `[0,0]..[1,1]` through the active graphics-state CTM.
 pub fn extract_images(doc: &Document, page_index: u32) -> Result<Vec<ImageBlock>, Error> {
     let pages = doc.pages();
     let Some(page_num) = pages.get(page_index as usize).copied() else {
@@ -948,28 +998,49 @@ pub fn extract_images(doc: &Document, page_index: u32) -> Result<Vec<ImageBlock>
         offset: 0,
         message: e.to_string(),
     })?;
+    let mut ctm = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let mut ctm_stack: Vec<[f64; 6]> = Vec::new();
     let mut out = Vec::new();
     for op in content::parse(&raw) {
-        if !op.is("Do") {
-            continue;
-        }
-        let Some(Object::Name(n)) = op.args.first() else {
-            continue;
-        };
-        let Some(entry) = xobjects.get(std::str::from_utf8(n).unwrap_or("")) else {
-            continue;
-        };
-        let object = entry.as_ref();
-        let is_image = doc
-            .resolve(entry)
-            .as_stream()
-            .is_some_and(|s| s.dict.name("Subtype") == Some(b"Image"));
-        if is_image {
-            out.push(ImageBlock {
-                bbox: page_box,
-                object,
-                mcid: None,
-            });
+        match op.op.as_slice() {
+            b"q" => {
+                if ctm_stack.len() < 256 {
+                    ctm_stack.push(ctm);
+                }
+            }
+            b"Q" => {
+                if let Some(prev) = ctm_stack.pop() {
+                    ctm = prev;
+                }
+            }
+            b"cm" => {
+                let n = nums(&op);
+                if n.len() == 6 {
+                    ctm = mat_mul([n[0], n[1], n[2], n[3], n[4], n[5]], ctm);
+                }
+            }
+            b"Do" => {
+                let Some(Object::Name(n)) = op.args.first() else {
+                    continue;
+                };
+                let Some(entry) = xobjects.get(std::str::from_utf8(n).unwrap_or("")) else {
+                    continue;
+                };
+                let object = entry.as_ref();
+                let is_image = doc
+                    .resolve(entry)
+                    .as_stream()
+                    .is_some_and(|s| s.dict.name("Subtype") == Some(b"Image"));
+                if is_image {
+                    let bbox = image_bbox_from_ctm(ctm).unwrap_or(page_box);
+                    out.push(ImageBlock {
+                        bbox,
+                        object,
+                        mcid: None,
+                    });
+                }
+            }
+            _ => {}
         }
     }
     Ok(out)
@@ -1425,5 +1496,96 @@ mod tests {
         assert_eq!(runs[0].text, "•–");
         assert!(runs[0].bold);
         assert!(runs[0].italic);
+    }
+
+    #[test]
+    fn page_crop_box_inherits_and_falls_back_to_media_box() {
+        let mut doc = doc_with_font(fixed_width_font(), b"");
+        // No CropBox -> falls back to MediaBox [0, 0, 612, 792].
+        assert_eq!(
+            page_crop_box(&doc, 0),
+            Some(Rect::new(0.0, 0.0, 612.0, 792.0))
+        );
+        assert_eq!(page_crop_box(&doc, 1), None);
+
+        // Inherited CropBox on /Pages (obj 2).
+        if let Some(Object::Dict(pages)) = doc.objects.get_mut(&2) {
+            pages.set(
+                "CropBox",
+                Object::Array(vec![10.into(), 20.into(), 600.into(), 780.into()]),
+            );
+        }
+        assert_eq!(
+            page_crop_box(&doc, 0),
+            Some(Rect::new(10.0, 20.0, 600.0, 780.0))
+        );
+
+        // Page-level CropBox overrides inherited CropBox and intersects MediaBox.
+        if let Some(Object::Dict(page)) = doc.objects.get_mut(&3) {
+            page.set(
+                "CropBox",
+                Object::Array(vec![0.into(), 0.into(), 612.into(), 792.into()]),
+            );
+            page.set(
+                "MediaBox",
+                Object::Array(vec![0.into(), 0.into(), 612.into(), 950.into()]),
+            );
+        }
+        assert_eq!(
+            page_crop_box(&doc, 0),
+            Some(Rect::new(0.0, 0.0, 612.0, 792.0))
+        );
+    }
+
+    #[test]
+    fn extract_images_computes_real_ctm_bboxes_in_do_order() {
+        let mut doc = doc_with_font(
+            fixed_width_font(),
+            b"q 200 0 0 100 50 600 cm /Im1 Do Q q 0 120 -80 0 300 400 cm /Im2 Do Q",
+        );
+        // Attach two Image XObjects to page resources.
+        let mut im_dict = Dict::new();
+        im_dict.set("Type", Object::Name(b"XObject".to_vec()));
+        im_dict.set("Subtype", Object::Name(b"Image".to_vec()));
+        im_dict.set("Width", Object::Int(10));
+        im_dict.set("Height", Object::Int(10));
+        doc.objects.insert(
+            6,
+            Object::Stream(Stream {
+                dict: im_dict.clone(),
+                data: vec![0; 10],
+            }),
+        );
+        doc.objects.insert(
+            7,
+            Object::Stream(Stream {
+                dict: im_dict,
+                data: vec![0; 10],
+            }),
+        );
+        doc.next_num = 8;
+        let mut xobjs = Dict::new();
+        xobjs.set("Im1", Object::Ref(6));
+        xobjs.set("Im2", Object::Ref(7));
+        if let Some(Object::Dict(page)) = doc.objects.get_mut(&3)
+            && let Some(Object::Dict(res)) = page.get_mut("Resources")
+        {
+            res.set("XObject", Object::Dict(xobjs));
+        }
+
+        let imgs = extract_images(&doc, 0).unwrap();
+        assert_eq!(imgs.len(), 2);
+        assert_eq!(imgs[0].object, Some(6));
+        assert!((imgs[0].bbox.x0 - 50.0).abs() < 1e-6);
+        assert!((imgs[0].bbox.y0 - 600.0).abs() < 1e-6);
+        assert!((imgs[0].bbox.x1 - 250.0).abs() < 1e-6);
+        assert!((imgs[0].bbox.y1 - 700.0).abs() < 1e-6);
+
+        // Rotated 90 deg: (0,0)->(300,400), (1,0)->(300,520), (0,1)->(220,400), (1,1)->(220,520)
+        assert_eq!(imgs[1].object, Some(7));
+        assert!((imgs[1].bbox.x0 - 220.0).abs() < 1e-6);
+        assert!((imgs[1].bbox.y0 - 400.0).abs() < 1e-6);
+        assert!((imgs[1].bbox.x1 - 300.0).abs() < 1e-6);
+        assert!((imgs[1].bbox.y1 - 520.0).abs() < 1e-6);
     }
 }
