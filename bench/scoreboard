@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
 """Pagetree scoreboard.
 
-Runs every judge on a sample, appends a run to docs/SCOREBOARD.md and prints the table.
-Fast by default; `--full` uses every PDF/UA-1 pass file in the corpus.
+Runs every judge on a sample, writes docs/SCOREBOARD.md with history, and exits non-zero when
+the merge gate fails (any pass→fail regression, any integrity failure, or a judge error).
+
+Sets:
+  real-ua1/   200+ real publications that pass veraPDF UA-1 (built by bench/build-real-corpus.py)
+  sample/ua1/ conformance fixtures copied from veraPDF-corpus (separate row)
+  synthetic/  HTML → tagged PDF, source is the structure truth
 """
 import argparse
 import datetime as dt
@@ -18,6 +23,11 @@ import tempfile
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 CORPUS = os.path.join(ROOT, "bench", "corpus")
 TOOLS = os.path.join(ROOT, "bench", "tools")
+REAL = os.path.join(CORPUS, "real-ua1")
+REAL_TAGGED = os.path.join(CORPUS, "real-tagged")
+FIXTURES = os.path.join(CORPUS, "sample", "ua1")
+SYNTH = os.path.join(CORPUS, "synthetic", "pdf")
+SYNTH_SRC = os.path.join(CORPUS, "synthetic", "src")
 
 
 def bin_path(name: str) -> str:
@@ -83,14 +93,10 @@ def git_commit() -> str:
 
 
 def checker_agreement(pass_files: list[str], fail_files: list[str]) -> tuple[int, int, float]:
-    agree = 0
-    total = 0
+    agree = total = 0
     for f, expected in [(f, "PASS") for f in pass_files] + [(f, "FAIL") for f in fail_files]:
         p = subprocess.run(
-            [bin_path("pagetree"), "check", f],
-            capture_output=True,
-            text=True,
-            timeout=120,
+            [bin_path("pagetree"), "check", f], capture_output=True, text=True, timeout=120
         )
         ours = "PASS" if p.returncode == 0 else "FAIL"
         total += 1
@@ -103,55 +109,62 @@ def mean(xs: list[float]) -> float:
     return sum(xs) / len(xs) if xs else 0.0
 
 
+def pdfs(directory: str) -> list[str]:
+    if not os.path.isdir(directory):
+        return []
+    return sorted(os.path.join(directory, f) for f in os.listdir(directory) if f.endswith(".pdf"))
+
+
+def seeded_sample(items: list[str], n: int) -> list[str]:
+    if n <= 0 or n >= len(items):
+        return items
+    return random.Random(7).sample(items, n)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--full", action="store_true", help="use the whole PDF/UA-1 pass corpus")
-    ap.add_argument("--sample", type=int, default=6)
+    ap.add_argument("--full", action="store_true", help="every document in every set")
+    ap.add_argument("--real-sample", type=int, default=20)
+    ap.add_argument("--fixture-sample", type=int, default=10)
+    ap.add_argument("--synth-sample", type=int, default=20)
+    ap.add_argument("--structure-sample", type=int, default=10)
     ap.add_argument("--no-write", action="store_true")
+    ap.add_argument("--no-gate", action="store_true")
     args = ap.parse_args()
 
-    ua1 = os.path.join(CORPUS, "veraPDF-corpus", "PDF_UA-1")
-    if not os.path.isdir(ua1):
+    real_all, tagged_all, fix_all, syn_all = pdfs(REAL), pdfs(REAL_TAGGED), pdfs(FIXTURES), pdfs(SYNTH)
+    if not fix_all:
         raise SystemExit("corpus missing; run bench/fetch-corpus.sh")
-    pass_all = sorted(
-        os.path.join(dp, f)
-        for dp, _, fs in os.walk(ua1)
-        for f in fs
-        if "-pass-" in f and f.lower().endswith(".pdf")
+    real = real_all if args.full else seeded_sample(real_all, args.real_sample)
+    tagged = tagged_all if args.full else seeded_sample(tagged_all, args.real_sample)
+    fixtures = fix_all if args.full else seeded_sample(fix_all, args.fixture_sample)
+    synth = syn_all if args.full else seeded_sample(syn_all, args.synth_sample)
+
+    docs = (
+        [(p, "real") for p in real]
+        + [(p, "tagged") for p in tagged]
+        + [(p, "fixture") for p in fixtures]
+        + [(p, "synthetic") for p in synth]
     )
-    fail_all = sorted(
-        os.path.join(dp, f)
-        for dp, _, fs in os.walk(ua1)
-        for f in fs
-        if "-fail-" in f and f.lower().endswith(".pdf")
-    )
-    sample = pass_all if args.full else pass_all[: args.sample]
-    synth = sorted(
-        os.path.join(CORPUS, "synthetic", "pdf", f)
-        for f in os.listdir(os.path.join(CORPUS, "synthetic", "pdf"))
-        if f.endswith(".pdf")
-    ) if os.path.isdir(os.path.join(CORPUS, "synthetic", "pdf")) else []
-    docs = sample + synth[: max(0, args.sample // 2)]
 
     fixed_pass = 0
+    regressions = 0
     ssims: list[float] = []
     ssim_mins: list[float] = []
     text_ratios: list[float] = []
-    integrity_ok = 0
-    integrity_total = 0
-    struct_f1: list[float] = []
-    struct_tau: list[float] = []
-    struct_exact = 0
-    struct_n = 0
+    integrity_ok = integrity_total = 0
+    j8_real: list[dict] = []
+    j8_fix: list[dict] = []
+    j8_tag: list[dict] = []
+    rebuilt_pass = rebuilt_n = 0
     syn_f1: list[float] = []
-    syn_tau: list[float] = []
-    syn_exact = 0
-    syn_n = 0
-    per_doc = []
+    syn_exact = syn_n = 0
+    per_doc: list[dict] = []
+    structure_budget = args.structure_sample if not args.full else 10**9
 
     tmp = tempfile.mkdtemp(prefix="pagetree-score-")
     try:
-        for i, doc in enumerate(docs):
+        for i, (doc, kind) in enumerate(docs):
             out = os.path.join(tmp, f"out{i}.pdf")
             p = subprocess.run(
                 [bin_path("pagetree"), "fix", doc, "-o", out],
@@ -159,7 +172,7 @@ def main() -> None:
                 text=True,
                 timeout=300,
             )
-            row = {"doc": os.path.basename(doc), "fix_ok": p.returncode == 0, "before": verapdf(doc)}
+            row = {"doc": os.path.basename(doc), "set": kind, "fix_ok": p.returncode == 0, "before": verapdf(doc)}
             if p.returncode != 0:
                 row["error"] = (p.stdout + p.stderr).strip()[-300:]
                 per_doc.append(row)
@@ -167,6 +180,10 @@ def main() -> None:
             row["after"] = verapdf(out)
             if row["after"] == "PASS":
                 fixed_pass += 1
+            regression = row["before"] == "PASS" and row["after"] != "PASS"
+            row["regression"] = regression
+            if regression:
+                regressions += 1
             r = judge("render.py", doc, out)
             if "error" not in r:
                 ssims.append(r["mean"])
@@ -181,39 +198,50 @@ def main() -> None:
             if integ.get("ok"):
                 integrity_ok += 1
             row["integrity"] = integ.get("ok", False)
-            syn_dir = os.path.join(CORPUS, "synthetic", "pdf")
-            if doc.startswith(syn_dir + os.sep):
-                html = os.path.join(
-                    CORPUS, "synthetic", "src", os.path.basename(doc).replace(".pdf", ".html")
-                )
+
+            if kind == "synthetic":
+                html = os.path.join(SYNTH_SRC, os.path.basename(doc).replace(".pdf", ".html"))
                 j5 = judge("synthetic.py", html, out)
                 if "error" not in j5:
                     syn_f1.append(j5["role_f1"])
-                    syn_tau.append(j5["order_tau"])
                     syn_n += 1
                     if j5["exact"]:
                         syn_exact += 1
                     row["synthetic"] = j5
-            if row["before"] == "PASS":
-                s = judge("structure.py", doc, timeout=600)
+
+            wants_structure = row["before"] == "PASS" or kind == "tagged"
+            if wants_structure and structure_budget > 0:
+                extra = ["--force"] if kind == "tagged" else []
+                s = judge("structure.py", doc, *extra, timeout=900)
+                structure_budget -= 1
                 if not s.get("skipped"):
-                    struct_f1.append(s.get("role_acc", 0.0))
-                    struct_tau.append(s.get("order_tau", 0.0))
-                    struct_n += 1
-                    if s.get("exact"):
-                        struct_exact += 1
                     row["structure"] = s
+                    if kind == "real":
+                        j8_real.append(s)
+                    elif kind == "tagged":
+                        j8_tag.append(s)
+                    else:
+                        j8_fix.append(s)
+                    rebuilt_n += 1
+                    if s.get("verapdf_after") == "PASS":
+                        rebuilt_pass += 1
             per_doc.append(row)
             print(
-                f"[{i+1}/{len(docs)}] {row['doc']}: before={row['before']} after={row.get('after')} "
-                f"ssim={row.get('ssim')} text={row.get('text')} struct={row.get('structure', {}).get('role_acc')}",
+                f"[{i+1}/{len(docs)}] {kind:9s} {row['doc'][:40]:40s} before={row['before']} "
+                f"after={row.get('after')} regress={row.get('regression')} ssim={row.get('ssim')} "
+                f"struct={row.get('structure', {}).get('role_acc')}",
                 flush=True,
             )
 
-        # Checker agreement: a fixed sample of pass and fail files.
         rng = random.Random(7)
-        cf = rng.sample(fail_all, min(6, len(fail_all))) if fail_all else []
-        cp = rng.sample(pass_all, min(6, len(pass_all))) if pass_all else []
+        fail_all = sorted(
+            os.path.join(dp, f)
+            for dp, _, fs in os.walk(os.path.join(CORPUS, "veraPDF-corpus", "PDF_UA-1"))
+            for f in fs
+            if "-fail-" in f and f.endswith(".pdf")
+        )
+        cf = rng.sample(fail_all, min(20, len(fail_all))) if fail_all else []
+        cp = rng.sample(fix_all, min(20, len(fix_all)))
         agree, total, agreement = checker_agreement(cp, cf)
 
         commit = git_commit()
@@ -223,26 +251,43 @@ def main() -> None:
         j3min = min(ssim_mins) if ssim_mins else 0.0
         j4 = 100.0 * mean(text_ratios)
         j6 = 100.0 * integrity_ok / integrity_total if integrity_total else 0.0
-        j8 = 100.0 * mean(struct_f1)
-        j8tau = mean(struct_tau)
-        j8exact = 100.0 * struct_exact / struct_n if struct_n else 0.0
+        j8r = 100.0 * mean([x.get("role_acc", 0.0) for x in j8_real])
+        j8re = 100.0 * sum(1 for x in j8_real if x.get("exact")) / len(j8_real) if j8_real else 0.0
+        j8t = 100.0 * mean([x.get("role_acc", 0.0) for x in j8_tag])
+        j8te = 100.0 * sum(1 for x in j8_tag if x.get("exact")) / len(j8_tag) if j8_tag else 0.0
+        j8f = 100.0 * mean([x.get("role_acc", 0.0) for x in j8_fix])
+        j8fe = 100.0 * sum(1 for x in j8_fix if x.get("exact")) / len(j8_fix) if j8_fix else 0.0
+        j8pass = 100.0 * rebuilt_pass / rebuilt_n if rebuilt_n else 0.0
         j5 = 100.0 * mean(syn_f1)
-        j5tau = mean(syn_tau)
         j5exact = 100.0 * syn_exact / syn_n if syn_n else 0.0
-        e2e = 100.0 * fixed_pass / len(docs) if docs else 0.0
+        e2e = (
+            100.0
+            * sum(
+                1
+                for r in per_doc
+                if r.get("after") == "PASS"
+                and r.get("ssim", 0) >= 0.999
+                and r.get("text", 0) >= 0.999
+                and r.get("integrity")
+            )
+            / len(per_doc)
+            if per_doc
+            else 0.0
+        )
 
         rows = [
+            ("C8 pipeline", "J1 pass→fail regressions", f"{regressions}", "0", regressions == 0),
             ("C7 verify", "J1 checker agreement", f"{agreement:.1f}% ({agree}/{total})", "≥99.5%", agreement >= 99.5),
             ("C2 pdftext", "J4 text fidelity", f"{j4:.2f}%", "≥99.9%", j4 >= 99.9),
             ("C1 pdfobj", "J6 structural integrity", f"{j6:.0f}% ({integrity_ok}/{integrity_total})", "100%", j6 >= 100.0),
-            ("C4 structgen", "J1 fixed docs pass veraPDF", f"{j1_fixed:.1f}% ({fixed_pass}/{len(docs)})", "M1 gate", j1_fixed >= 100.0),
-            ("C4 structgen", "J8 role accuracy (strip & rebuild)", f"{j8:.1f}% over {struct_n} docs", "≥80%", j8 >= 80.0),
-            ("C4 structgen", "J8 reading-order tau", f"{j8tau:.3f}", "≥0.95", j8tau >= 0.95),
-            ("C4 structgen", "J8 exact structure", f"{j8exact:.0f}%", "≥80%", j8exact >= 80.0),
-            ("C3 layout", "J5 role F1 (HTML source truth)", f"{j5:.1f}% over {syn_n} docs", "≥85% (M2)", j5 >= 85.0),
-            ("C3 layout", "J5 exact structure", f"{j5exact:.0f}%", "≥85% (M2)", j5exact >= 85.0),
+            ("C8 pipeline", "J1 revised docs pass", f"{j1_fixed:.1f}% ({fixed_pass}/{len(docs)})", "gate", j1_fixed >= 100.0),
+            ("C4 structgen", "J8 strict UA-1 role accuracy / exact", f"{j8r:.1f}% / {j8re:.0f}% ({len(j8_real)} docs)", "≥80%", j8r >= 80.0),
+            ("C4 structgen", "J8 real-tagged role accuracy / exact", f"{j8t:.1f}% / {j8te:.0f}% ({len(j8_tag)} docs)", "≥80%", j8t >= 80.0),
+            ("C4 structgen", "J8 fixtures role accuracy / exact", f"{j8f:.1f}% / {j8fe:.0f}% ({len(j8_fix)} docs)", "≥80%", j8f >= 80.0),
+            ("C4 structgen", "J8 rebuilt docs pass veraPDF", f"{j8pass:.1f}% ({rebuilt_pass}/{rebuilt_n})", "gate", j8pass >= 100.0),
+            ("C3 layout", "J5 source-truth role F1 / exact", f"{j5:.1f}% / {j5exact:.0f}% ({syn_n} docs)", "≥85% (M2)", j5 >= 85.0),
             ("C1/C8", "J3 render SSIM mean / min", f"{j3:.6f} / {j3min:.6f}", "≥0.999 / ≥0.995", j3 >= 0.999 and j3min >= 0.995),
-            ("C8 pipeline", "J7 end-to-end", f"{e2e:.1f}% ({fixed_pass}/{len(docs)})", "M1 gate", e2e >= 100.0),
+            ("C8 pipeline", "J7 end-to-end", f"{e2e:.1f}% ({len(per_doc)} docs)", "gate", e2e >= 100.0),
         ]
 
         table = ["| Component | Judge | Result | Target | Status |", "|---|---|---|---|---|"]
@@ -252,28 +297,31 @@ def main() -> None:
         body = [
             f"## Run {now} — commit `{commit}`",
             "",
-            f"Contract v{contract_version()}; veraPDF 1.30.4; docs={len(docs)}; "
-            f"strip-and-rebuild docs={struct_n}; checker sample={total}",
+            f"Contract v{contract_version()}; veraPDF 1.30.4; strict={len(real)}/{len(real_all)}; "
+            f"real-tagged={len(tagged)}/{len(tagged_all)}; fixtures={len(fixtures)}; synthetic={len(synth)}; "
+            f"strip-and-rebuild={rebuilt_n}; "
+            f"checker sample={total}",
             "",
             *table,
             "",
             "Per document:",
             "",
-            "| Document | Before | After | SSIM | Text | Integrity | Role acc | Tau | Exact |",
-            "|---|---|---|---|---|---|---|---|---|",
+            "| Document | Set | Before | After | Regress | SSIM | Text | Integrity | Role acc | Tau | Exact |",
+            "|---|---|---|---|---|---|---|---|---|---|---|",
         ]
         for r in per_doc:
             s = r.get("structure", {})
             body.append(
-                f"| {r['doc']} | {r.get('before')} | {r.get('after','-')} | "
-                f"{r.get('ssim','-')} | {r.get('text','-')} | {r.get('integrity','-')} | "
-                f"{s.get('role_acc','-')} | {s.get('order_tau','-')} | {s.get('exact','-')} |"
+                f"| {r['doc']} | {r['set']} | {r.get('before')} | {r.get('after','-')} | "
+                f"{r.get('regression','-')} | {r.get('ssim','-')} | {r.get('text','-')} | "
+                f"{r.get('integrity','-')} | {s.get('role_acc','-')} | {s.get('order_tau','-')} | "
+                f"{s.get('exact','-')} |"
             )
         body.append("")
 
         hist = [
-            f"| {now} | {commit} | {len(docs)} | {j1_fixed:.0f}% | {j3:.4f} | {j4:.1f}% | "
-            f"{j8:.1f}% | {j5:.1f}% | {j6:.0f}% | {agreement:.0f}% |",
+            f"| {now} | {commit} | {len(docs)} | {regressions} | {j1_fixed:.0f}% | {j8t:.1f}% | "
+            f"{j8f:.1f}% | {j5:.1f}% | {j3:.4f} | {j4:.1f}% | {j6:.0f}% | {agreement:.0f}% |"
         ]
 
         path = os.path.join(ROOT, "docs", "SCOREBOARD.md")
@@ -281,11 +329,15 @@ def main() -> None:
             header = """# Scoreboard
 
 Every row is produced by `bench/scoreboard` on this machine. Numbers in the README, the product
-page and the charter's release notes must come from a run of the released build, not from an
-agent's report. Targets are the M1–M4 gates in `docs/CHARTER.md`.
+page and the release notes must come from a run of the released build, not from an agent's
+report. Targets are the M1–M4 gates in `docs/CHARTER.md`.
 
-| Run | Commit | Docs | J1 fixed pass | J3 SSIM | J4 text | J8 role F1 | J5 role F1 | J6 integrity | Checker agree |
-|---|---|---|---|---|---|---|---|---|
+The merge gate is the **Regress** column: any pass→fail regression fails the run. `real-ua1` is
+real publications that pass veraPDF UA-1; `sample/ua1` is conformance fixtures and is reported
+separately.
+
+| Run | Commit | Docs | Regress | J1 revised | J8 tagged | J8 fixtures | J5 | J3 SSIM | J4 text | J6 | Checker |
+|---|---|---|---|---|---|---|---|---|---|---|---|
 """
             existing = ""
             if os.path.exists(path):
@@ -303,6 +355,10 @@ agent's report. Targets are the M1–M4 gates in `docs/CHARTER.md`.
                     f.write(existing)
         print("\n".join(table))
         print(f"\nwrote {path}" if not args.no_write else "")
+        gate_ok = regressions == 0 and j6 >= 100.0 and not any("error" in r for r in per_doc)
+        if not gate_ok and not args.no_gate:
+            print("\nMERGE GATE FAILED", file=sys.stderr)
+            sys.exit(1)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

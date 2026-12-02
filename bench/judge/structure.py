@@ -44,8 +44,9 @@ def main() -> None:
         print("usage: structure.py <original.pdf>", file=sys.stderr)
         sys.exit(2)
     original = sys.argv[1]
+    force = "--force" in sys.argv
     verdict = verapdf(original)
-    if verdict != "PASS":
+    if verdict != "PASS" and not force:
         print(json.dumps({"skipped": True, "reason": "original does not pass veraPDF UA-1"}))
         return
     bb, pb = bench_bin(), product_bin()
