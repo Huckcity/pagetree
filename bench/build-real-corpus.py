@@ -10,6 +10,7 @@ Usage:
 import argparse
 import hashlib
 import json
+import shutil
 import os
 import subprocess
 import sys
@@ -120,7 +121,7 @@ def main() -> None:
                     return None
                 seen_shas.add(sha)
             dest = os.path.join(out_dir, sha[:16] + ".pdf")
-            os.replace(path, dest)
+            shutil.copyfile(path, dest)
             rec = {
                 "sha256": sha,
                 "file": os.path.basename(dest),

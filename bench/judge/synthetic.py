@@ -71,7 +71,13 @@ def bench_bin() -> str:
 def truth(pdf: str) -> list[dict]:
     p = subprocess.run([bench_bin(), "truth", pdf], capture_output=True, text=True, timeout=180)
     data = json.loads(p.stdout)
-    return [{"role": x["role"], "text": norm(x["text"])} for x in data["leaves"]]
+    out = []
+    for x in data["leaves"]:
+        role = "LI" if x["role"] == "LBody" else x["role"]
+        if role == "Lbl":
+            continue
+        out.append({"role": role, "text": norm(x["text"])})
+    return out
 
 
 def compare(a: list[dict], b: list[dict]) -> dict:

@@ -4,7 +4,7 @@ use pagetree_core::Error;
 use pagetree_core::api::DocumentReader;
 use pagetree_core::ir::{
     AltText, BlockKind, FormField, ImageBlock, Mcid, Options, Page, PageAnalysis, PageIndex,
-    Profile, Rotation, StructureTree, TextRun,
+    Profile, Role, Rotation, StructChild, StructNode, StructureTree, TextRun,
 };
 use pagetree_core::report::{Change, FixOutput, FixStats};
 use pagetree_pdfobj::document::Document;
@@ -12,6 +12,7 @@ use pagetree_pdfobj::edit::{self, McidSpec};
 use pagetree_pdfobj::object::{Dict, Object};
 use pagetree_pdfobj::read::read_structure;
 use pagetree_pdfobj::writer;
+use std::collections::HashSet;
 
 /// A loaded document plus the contract-facing read API.
 pub struct PdfDoc {
@@ -129,6 +130,26 @@ impl pagetree_core::api::DocumentReader for PdfDoc {
     }
 }
 
+/// Pull Artifact nodes out of the tree and return their MCIDs. Artifacts are content-level in
+/// PDF/UA: they must be marked in the content stream, not represented as structure elements.
+fn prune_artifacts(node: &mut StructNode, out: &mut Vec<Mcid>) {
+    let mut keep = Vec::with_capacity(node.children.len());
+    for child in node.children.drain(..) {
+        match child {
+            StructChild::Node(mut n) => {
+                if n.role == Role::Artifact {
+                    out.extend(n.mcids());
+                } else {
+                    prune_artifacts(&mut n, out);
+                    keep.push(StructChild::Node(n));
+                }
+            }
+            other => keep.push(other),
+        }
+    }
+    node.children = keep;
+}
+
 /// Validate a PDF without changing it.
 pub fn check(pdf: &[u8], opts: &Options) -> Result<pagetree_core::report::ValidationReport, Error> {
     let d = PdfDoc::load(pdf)?;
@@ -164,11 +185,22 @@ pub fn fix(pdf: &[u8], opts: &Options) -> Result<FixOutput, Error> {
         analyses.push(pagetree_layout::analyze(i, &runs));
         mcid_counts.push(pagetree_pdftext::text_op_count(&doc, i)?);
     }
-    let tree = pagetree_structgen::synthesize(&analyses);
+    let mut tree = pagetree_structgen::synthesize(&analyses);
+    let mut artifact_mcids: Vec<Mcid> = Vec::new();
+    prune_artifacts(&mut tree.root, &mut artifact_mcids);
+    let artifact_set: HashSet<Mcid> = artifact_mcids.iter().copied().collect();
 
     for i in 0..limit {
         let n = mcid_counts[i as usize];
-        let specs: Vec<McidSpec> = (0..n).map(|m| McidSpec::Tagged(m as Mcid)).collect();
+        let specs: Vec<McidSpec> = (0..n)
+            .map(|m| {
+                if artifact_set.contains(&(m as Mcid)) {
+                    McidSpec::Artifact
+                } else {
+                    McidSpec::Tagged(m as Mcid)
+                }
+            })
+            .collect();
         edit::inject_marked_content(&mut doc, i, &specs)
             .map_err(|e| Error::Internal(e.to_string()))?;
     }
@@ -233,6 +265,7 @@ pub fn fix(pdf: &[u8], opts: &Options) -> Result<FixOutput, Error> {
     let mut stats = FixStats {
         pages: limit,
         duration_ms: 0,
+        artifacts: artifact_set.len() as u32,
         ..Default::default()
     };
     for a in &analyses {
