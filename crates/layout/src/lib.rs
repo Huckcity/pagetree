@@ -17,12 +17,24 @@ const COLUMN_CENTRE_TOLERANCE: f64 = 1.0;
 /// Longest cell text still considered table content.
 const MAX_CELL_CHARS: usize = 120;
 /// Median cell text length of a table; prose lines are longer than this.
-const MAX_MEDIAN_CELL_CHARS: usize = 60;
+const MAX_MEDIAN_CELL_CHARS: usize = 40;
+/// More than this fraction of cells with prose-length text means the grid is not a table.
+const MAX_LONG_WORD_CELL_FRACTION: f64 = 0.25;
+/// A cell with more words than this is prose, not tabular data.
+const PROSE_WORD_LIMIT: usize = 6;
+/// A cell with more words than this counts towards a grid reading as ordinary text.
+const PROSE_CELL_WORDS: usize = 3;
+/// A grid that covers more than this fraction of the page and reads as text is prose.
+const MAX_PROSE_PAGE_FRACTION: f64 = 0.6;
 const MAX_TABLE_COLS: usize = 6;
 const MIN_TABLE_ROWS: usize = 2;
 /// A vertical strip with no block inside it is a gutter when it is at least this fraction of the
 /// page's content width.
 const GUTTER_FRACTION: f64 = 0.02;
+/// Only blocks narrower than this fraction of the content width define columns.
+const COLUMN_WIDTH_FRACTION: f64 = 0.6;
+/// A column must span at least this fraction of the page's content height.
+const COLUMN_HEIGHT_FRACTION: f64 = 0.2;
 /// A run must exceed the page median by this ratio to be a heading.
 const HEADING_RATIO: f64 = 1.15;
 /// Font sizes are compared in half-point steps.
@@ -58,6 +70,23 @@ impl Cell<'_> {
 
     fn is_list_marker(&self) -> bool {
         is_list_marker(self.text().trim_start()).is_some()
+    }
+
+    /// A marker on its own, such as "•" or "1.", rather than a line that merely starts with one.
+    fn is_bare_marker(&self) -> bool {
+        let t = self.text();
+        let t = t.trim();
+        if t.is_empty() {
+            return false;
+        }
+        if t.chars().count() <= 1 {
+            return is_list_marker(t).is_some();
+        }
+        let rest = t
+            .strip_suffix('.')
+            .or_else(|| t.strip_suffix(')'))
+            .unwrap_or("");
+        !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit())
     }
 }
 
@@ -238,11 +267,23 @@ fn table_row(cells: &[Cell<'_>]) -> bool {
     }) && cells.windows(2).all(|w| w[1].bbox.x0 > w[0].bbox.x0 + 0.5)
 }
 
+/// True when most cells read as sentences rather than table labels or values.
+fn prose_like(grid: &[Vec<Cell<'_>>]) -> bool {
+    let total = grid.iter().map(Vec::len).sum::<usize>();
+    let prose = grid
+        .iter()
+        .flatten()
+        .filter(|cell| cell.text().split_whitespace().count() > PROSE_CELL_WORDS)
+        .count();
+    prose * 2 > total
+}
+
 /// A grid of rows of equal width is a table when its columns are aligned and its cells are short.
 fn validate_table(
     grid: &[Vec<Cell<'_>>],
     page_median: f64,
     content_width: f64,
+    page_box: &Rect,
 ) -> Option<TableModel> {
     let cols = grid.first()?.len();
     if grid.len() < MIN_TABLE_ROWS || !(2..=MAX_TABLE_COLS).contains(&cols) {
@@ -258,11 +299,29 @@ fn validate_table(
     if median(char_lens) > MAX_MEDIAN_CELL_CHARS as f64 {
         return None;
     }
+    let total_cells = grid.len() * cols;
+    let long_word_cells = grid
+        .iter()
+        .flatten()
+        .filter(|cell| cell.text().split_whitespace().count() > PROSE_WORD_LIMIT)
+        .count();
+    if long_word_cells as f64 / total_cells as f64 > MAX_LONG_WORD_CELL_FRACTION {
+        return None;
+    }
     let widths: Vec<f64> = grid
         .iter()
         .flat_map(|row| row.iter().map(|c| c.bbox.width()))
         .collect();
     if median(widths) > content_width * 0.5 {
+        return None;
+    }
+    let mut bbox = grid[0][0].bbox;
+    for row in grid {
+        for cell in row {
+            bbox = bbox.union(&cell.bbox);
+        }
+    }
+    if bbox.area() / page_box.area().max(1.0) > MAX_PROSE_PAGE_FRACTION && prose_like(grid) {
         return None;
     }
     let tol_x = (page_median * COLUMN_X_TOLERANCE).max(2.5);
@@ -277,11 +336,9 @@ fn validate_table(
             return None;
         }
     }
-    let mut bbox = grid[0][0].bbox;
     let mut cells = Vec::with_capacity(grid.len() * cols);
     for (r, row) in grid.iter().enumerate() {
         for (c, cell) in row.iter().enumerate() {
-            bbox = bbox.union(&cell.bbox);
             cells.push(TableCell {
                 row: r as u32,
                 col: c as u32,
@@ -302,7 +359,12 @@ fn validate_table(
     })
 }
 
-fn detect_tables(rows: &[Row<'_>], page_median: f64, content_width: f64) -> Vec<TableRegion> {
+fn detect_tables(
+    rows: &[Row<'_>],
+    page_median: f64,
+    content_width: f64,
+    page_box: &Rect,
+) -> Vec<TableRegion> {
     let mut regions = Vec::new();
     let mut i = 0;
     while i < rows.len() {
@@ -326,7 +388,8 @@ fn detect_tables(rows: &[Row<'_>], page_median: f64, content_width: f64) -> Vec<
         // real table that precedes it.
         let mut best: Option<(usize, TableModel)> = None;
         for end in MIN_TABLE_ROWS..=grid.len() {
-            if let Some(model) = validate_table(&grid[..end], page_median, content_width) {
+            if let Some(model) = validate_table(&grid[..end], page_median, content_width, page_box)
+            {
                 best = Some((i + end, model));
             }
         }
@@ -357,44 +420,91 @@ fn line_from_runs(runs: &[&TextRun], baseline: f64) -> Line {
     }
 }
 
-fn push_block(blocks: &mut Vec<Block>, kind: BlockKind, line: Line, size: f64) {
-    let merges = matches!(kind, BlockKind::Paragraph)
-        && blocks.last().is_some_and(|prev| {
-            if !matches!(prev.kind, BlockKind::Paragraph) {
-                return false;
-            }
-            let gap = prev.bbox.y0 - line.bbox.y1;
-            let overlap =
-                (prev.bbox.x1.min(line.bbox.x1) - prev.bbox.x0.max(line.bbox.x0)).max(0.0);
-            let narrow = prev.bbox.width().min(line.bbox.width()).max(1.0);
-            gap >= -line.bbox.height()
-                && gap <= line.bbox.height().max(size) * 0.9
-                && overlap / narrow >= 0.3
-        });
-    if merges {
-        let prev = blocks.last_mut().expect("paragraph exists");
-        prev.bbox = prev.bbox.union(&line.bbox);
-        prev.lines.push(line);
+/// A standalone hyphen at the end of a prose line is a typesetting break, not content. Removing
+/// it lets the two halves of the word join as the tagged original does; the caller keeps it in
+/// an artifact block so its glyph is still painted but is not tagged as text.
+fn drop_line_end_hyphen(runs: &mut Vec<&TextRun>) -> Option<TextRun> {
+    if runs.len() < 2 {
+        return None;
+    }
+    let index = runs.iter().rposition(|run| !run.text.trim().is_empty())?;
+    if index == 0 || !matches!(runs[index].text.trim(), "-" | "‐") {
+        return None;
+    }
+    let joins_word = runs[..index]
+        .iter()
+        .rev()
+        .find(|run| !run.text.trim().is_empty())
+        .is_some_and(|run| run.text.chars().last().is_some_and(char::is_alphanumeric));
+    if joins_word {
+        Some(runs.remove(index).clone())
     } else {
-        let id = BlockId(blocks.len() as u32);
-        blocks.push(Block {
-            id,
-            bbox: line.bbox,
-            lines: vec![line],
-            kind,
-            images: Vec::new(),
-            column: 0,
-        });
+        None
     }
 }
 
-/// Order blocks top-to-bottom, or column-major when they form x-clusters separated by a gutter.
-fn order_blocks(blocks: &mut Vec<Block>, gutter: f64) -> Vec<BlockId> {
-    if blocks.is_empty() {
+fn push_block(blocks: &mut Vec<Block>, kind: BlockKind, line: Line) {
+    let id = BlockId(blocks.len() as u32);
+    blocks.push(Block {
+        id,
+        bbox: line.bbox,
+        lines: vec![line],
+        kind,
+        images: Vec::new(),
+        column: 0,
+    });
+}
+
+fn block_size(block: &Block) -> f64 {
+    block
+        .lines
+        .iter()
+        .flat_map(|line| line.runs.iter())
+        .map(|run| run.font_size)
+        .fold(0.0_f64, f64::max)
+}
+
+/// The vertical-gap rule, applied to two consecutive paragraph blocks in one column.
+fn merges_paragraph(prev: &Block, next: &Block) -> bool {
+    if !matches!(prev.kind, BlockKind::Paragraph) || !matches!(next.kind, BlockKind::Paragraph) {
+        return false;
+    }
+    let gap = prev.bbox.y0 - next.bbox.y1;
+    let overlap = (prev.bbox.x1.min(next.bbox.x1) - prev.bbox.x0.max(next.bbox.x0)).max(0.0);
+    let narrow = prev.bbox.width().min(next.bbox.width()).max(1.0);
+    gap >= -next.bbox.height()
+        && gap <= next.bbox.height().max(block_size(next)) * 0.9
+        && overlap / narrow >= 0.3
+}
+
+fn push_merged(blocks: &mut Vec<Block>, block: Block) {
+    if let Some(prev) = blocks.last_mut()
+        && merges_paragraph(prev, &block)
+    {
+        prev.bbox = prev.bbox.union(&block.bbox);
+        prev.lines.extend(block.lines);
+        return;
+    }
+    blocks.push(block);
+}
+
+/// Cluster narrow blocks into columns. An empty result means the page is a single stream.
+fn detect_columns(
+    blocks: &[Block],
+    content_width: f64,
+    content_height: f64,
+    gutter: f64,
+) -> Vec<Vec<usize>> {
+    let max_width = content_width * COLUMN_WIDTH_FRACTION;
+    let mut narrow: Vec<usize> = (0..blocks.len())
+        .filter(|&i| {
+            blocks[i].bbox.width() <= max_width && !matches!(blocks[i].kind, BlockKind::Artifact)
+        })
+        .collect();
+    if narrow.len() < 2 {
         return Vec::new();
     }
-    let mut by_x: Vec<usize> = (0..blocks.len()).collect();
-    by_x.sort_by(|&a, &b| {
+    narrow.sort_by(|&a, &b| {
         blocks[a]
             .bbox
             .x0
@@ -402,9 +512,9 @@ fn order_blocks(blocks: &mut Vec<Block>, gutter: f64) -> Vec<BlockId> {
             .unwrap_or(std::cmp::Ordering::Equal)
     });
     let mut clusters: Vec<Vec<usize>> = Vec::new();
-    let mut current = vec![by_x[0]];
-    let mut right = blocks[by_x[0]].bbox.x1;
-    for &i in &by_x[1..] {
+    let mut current = vec![narrow[0]];
+    let mut right = blocks[narrow[0]].bbox.x1;
+    for &i in &narrow[1..] {
         if blocks[i].bbox.x0 - right >= gutter {
             clusters.push(std::mem::take(&mut current));
             right = blocks[i].bbox.x1;
@@ -414,58 +524,188 @@ fn order_blocks(blocks: &mut Vec<Block>, gutter: f64) -> Vec<BlockId> {
         current.push(i);
     }
     clusters.push(current);
+    if clusters.len() < 2 {
+        return Vec::new();
+    }
+    // A column is a real band of text, not a stray footer or page number.
+    let band = |cluster: &[usize]| {
+        let top = cluster
+            .iter()
+            .map(|&i| blocks[i].bbox.y1)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let bottom = cluster
+            .iter()
+            .map(|&i| blocks[i].bbox.y0)
+            .fold(f64::INFINITY, f64::min);
+        (top - bottom).max(0.0)
+    };
+    let min_band = content_height.max(1.0) * COLUMN_HEIGHT_FRACTION;
+    if clusters
+        .iter()
+        .any(|cluster| cluster.len() < 2 || band(cluster) < min_band)
+    {
+        return Vec::new();
+    }
     // Column-major order needs the clusters to occupy the same vertical band; otherwise the page
     // is a single stream (for example a title followed by one column of prose).
-    let overlaps = clusters.len() >= 2 && {
-        let tops = clusters
-            .iter()
-            .map(|c| {
-                c.iter()
-                    .map(|&i| blocks[i].bbox.y1)
-                    .fold(f64::NEG_INFINITY, f64::max)
-            })
-            .fold(f64::INFINITY, f64::min);
-        let bottoms = clusters
-            .iter()
-            .map(|c| {
-                c.iter()
-                    .map(|&i| blocks[i].bbox.y0)
-                    .fold(f64::INFINITY, f64::min)
-            })
-            .fold(f64::NEG_INFINITY, f64::max);
-        tops > bottoms
-    };
-    if !overlaps {
-        clusters = vec![(0..blocks.len()).collect()];
+    let tops = clusters
+        .iter()
+        .map(|c| {
+            c.iter()
+                .map(|&i| blocks[i].bbox.y1)
+                .fold(f64::NEG_INFINITY, f64::max)
+        })
+        .fold(f64::INFINITY, f64::min);
+    let bottoms = clusters
+        .iter()
+        .map(|c| {
+            c.iter()
+                .map(|&i| blocks[i].bbox.y0)
+                .fold(f64::INFINITY, f64::min)
+        })
+        .fold(f64::NEG_INFINITY, f64::max);
+    if tops <= bottoms {
+        return Vec::new();
     }
-    let multi = clusters.len() > 1;
-    let mut ordered: Vec<Block> = Vec::with_capacity(blocks.len());
-    let mut reading_order = Vec::with_capacity(blocks.len());
-    for (col, cluster) in clusters.iter().enumerate() {
-        let mut members = cluster.clone();
-        members.sort_by(|&a, &b| {
-            blocks[b]
-                .bbox
+    clusters
+}
+
+fn sort_top_down(slots: &[Option<Block>], list: &mut [usize]) {
+    list.sort_by(|&a, &b| {
+        let a = slots[a].as_ref().expect("block exists");
+        let b = slots[b].as_ref().expect("block exists");
+        b.bbox
+            .y1
+            .partial_cmp(&a.bbox.y1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| {
+                a.bbox
+                    .x0
+                    .partial_cmp(&b.bbox.x0)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+    });
+}
+
+fn horizontal_distance(range: &Rect, x: f64) -> f64 {
+    if x < range.x0 {
+        range.x0 - x
+    } else if x > range.x1 {
+        x - range.x1
+    } else {
+        0.0
+    }
+}
+
+/// Merge paragraph lines within each column, then emit blocks column-major.
+fn merge_and_order(blocks: Vec<Block>, clusters: &[Vec<usize>]) -> (Vec<Block>, Vec<BlockId>) {
+    if clusters.is_empty() {
+        let mut ordered = Vec::with_capacity(blocks.len());
+        for block in blocks {
+            push_merged(&mut ordered, block);
+        }
+        let reading_order = ordered.iter().map(|block| block.id).collect();
+        return (ordered, reading_order);
+    }
+    let mut slots: Vec<Option<Block>> = blocks.into_iter().map(Some).collect();
+    let ranges: Vec<Rect> = clusters
+        .iter()
+        .map(|cluster| {
+            cluster
+                .iter()
+                .map(|&i| slots[i].as_ref().expect("block exists").bbox)
+                .reduce(|a, b| a.union(&b))
+                .expect("cluster is not empty")
+        })
+        .collect();
+    let mut owner: Vec<Option<usize>> = vec![None; slots.len()];
+    for (column, cluster) in clusters.iter().enumerate() {
+        for &i in cluster {
+            owner[i] = Some(column);
+        }
+    }
+    for i in 0..slots.len() {
+        if owner[i].is_some() {
+            continue;
+        }
+        let bbox = slots[i].as_ref().expect("block exists").bbox;
+        let hits: Vec<(f64, usize)> = ranges
+            .iter()
+            .enumerate()
+            .filter_map(|(column, range)| {
+                let overlap = (bbox.x1.min(range.x1) - bbox.x0.max(range.x0)).max(0.0);
+                (overlap > 0.0).then_some((overlap, column))
+            })
+            .collect();
+        owner[i] = match hits.as_slice() {
+            [(_, column)] => Some(*column),
+            [] => {
+                let centre = (bbox.x0 + bbox.x1) / 2.0;
+                ranges
+                    .iter()
+                    .enumerate()
+                    .min_by(|(_, a), (_, b)| {
+                        horizontal_distance(a, centre)
+                            .partial_cmp(&horizontal_distance(b, centre))
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
+                    .map(|(column, _)| column)
+            }
+            // A block crossing the gutter spans the columns; it is not part of either one.
+            _ => None,
+        };
+    }
+    let mut column_indices: Vec<Vec<usize>> = vec![Vec::new(); clusters.len()];
+    let mut spanning: Vec<usize> = Vec::new();
+    for (i, column) in owner.into_iter().enumerate() {
+        match column {
+            Some(column) => column_indices[column].push(i),
+            None => spanning.push(i),
+        }
+    }
+    let mut columns: Vec<Vec<Block>> = Vec::with_capacity(clusters.len());
+    for mut list in column_indices {
+        sort_top_down(&slots, &mut list);
+        let mut merged = Vec::new();
+        for i in list {
+            let block = slots[i].take().expect("block exists");
+            push_merged(&mut merged, block);
+        }
+        columns.push(merged);
+    }
+    sort_top_down(&slots, &mut spanning);
+    let mut wide = Vec::new();
+    for i in spanning {
+        let block = slots[i].take().expect("block exists");
+        push_merged(&mut wide, block);
+    }
+    // Spanning blocks (titles, full-width headings) belong at their vertical position in the
+    // first column's sequence.
+    if let Some(first) = columns.first_mut() {
+        first.extend(wide);
+        first.sort_by(|a, b| {
+            b.bbox
                 .y1
-                .partial_cmp(&blocks[a].bbox.y1)
+                .partial_cmp(&a.bbox.y1)
                 .unwrap_or(std::cmp::Ordering::Equal)
                 .then_with(|| {
-                    blocks[a]
-                        .bbox
+                    a.bbox
                         .x0
-                        .partial_cmp(&blocks[b].bbox.x0)
+                        .partial_cmp(&b.bbox.x0)
                         .unwrap_or(std::cmp::Ordering::Equal)
                 })
         });
-        for i in members {
-            let mut block = blocks[i].clone();
-            block.column = if multi { col as u16 } else { 0 };
+    }
+    let mut ordered = Vec::with_capacity(slots.len());
+    let mut reading_order = Vec::with_capacity(slots.len());
+    for (column, mut blocks) in columns.into_iter().enumerate() {
+        for mut block in blocks.drain(..) {
+            block.column = column as u16;
             reading_order.push(block.id);
             ordered.push(block);
         }
     }
-    *blocks = ordered;
-    reading_order
+    (ordered, reading_order)
 }
 
 /// Analyse one page's runs. The runs must be in content order; reading order is computed here.
@@ -491,11 +731,28 @@ pub fn analyze(page: PageIndex, runs: &[TextRun]) -> PageAnalysis {
         .flat_map(|row| row.runs.iter())
         .map(|run| run.bbox.x1)
         .fold(f64::NEG_INFINITY, f64::max);
+    let bottom = rows
+        .iter()
+        .flat_map(|row| row.runs.iter())
+        .map(|run| run.bbox.y0)
+        .fold(f64::INFINITY, f64::min);
+    let top = rows
+        .iter()
+        .flat_map(|row| row.runs.iter())
+        .map(|run| run.bbox.y1)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let content = Rect {
+        x0: left,
+        y0: bottom,
+        x1: right,
+        y1: top,
+    };
     let content_width = (right - left).max(1.0);
     let gutter = (content_width * GUTTER_FRACTION).max(4.0);
-    let regions = detect_tables(&rows, median, content_width);
+    let regions = detect_tables(&rows, median, content_width, &content);
 
     let mut blocks: Vec<Block> = Vec::new();
+    let mut artifacts: Vec<TextRun> = Vec::new();
     let mut next_region = 0usize;
     let mut r = 0usize;
     while r < rows.len() {
@@ -543,12 +800,18 @@ pub fn analyze(page: PageIndex, runs: &[TextRun]) -> PageAnalysis {
             }
             current.extend(cell.runs.iter().copied());
             previous_right = Some(cell.bbox.x1);
-            previous_marker = cell.is_list_marker();
+            previous_marker = cell.is_bare_marker();
         }
         if !current.is_empty() {
             segments.push(current);
         }
-        for segment in segments {
+        for mut segment in segments {
+            if let Some(run) = drop_line_end_hyphen(&mut segment) {
+                artifacts.push(run);
+            }
+            if segment.is_empty() {
+                continue;
+            }
             let size = segment
                 .iter()
                 .map(|run| run.font_size)
@@ -562,12 +825,33 @@ pub fn analyze(page: PageIndex, runs: &[TextRun]) -> PageAnalysis {
                 BlockKind::Paragraph
             };
             let line = line_from_runs(&segment, rows[r].baseline);
-            push_block(&mut blocks, kind, line, size);
+            push_block(&mut blocks, kind, line);
         }
         r += 1;
     }
 
-    let reading_order = order_blocks(&mut blocks, gutter);
+    if !artifacts.is_empty() {
+        let mut bbox = artifacts[0].bbox;
+        for run in &artifacts[1..] {
+            bbox = bbox.union(&run.bbox);
+        }
+        let lines: Vec<Line> = artifacts
+            .iter()
+            .map(|run| line_from_runs(&[run], run.origin.y))
+            .collect();
+        let id = BlockId(blocks.len() as u32);
+        blocks.push(Block {
+            id,
+            kind: BlockKind::Artifact,
+            bbox,
+            lines,
+            images: Vec::new(),
+            column: 0,
+        });
+    }
+
+    let clusters = detect_columns(&blocks, content_width, content.height(), gutter);
+    let (blocks, reading_order) = merge_and_order(blocks, &clusters);
     let tables = regions.into_iter().map(|region| region.model).collect();
     PageAnalysis {
         page,
@@ -614,6 +898,77 @@ mod tests {
         r.bbox.x1 = x + width;
         r.advance = width;
         r
+    }
+
+    #[test]
+    fn rejects_prose_grid_and_merges_columns() {
+        let text = "alpha beta gamma delta epsilon zeta eta theta";
+        let mut runs = Vec::new();
+        for (row, y) in [600.0, 585.84, 571.68].into_iter().enumerate() {
+            for (col, x) in [72.0, 300.0].into_iter().enumerate() {
+                runs.push(wide_run(text, x, y, 100.0, 12.0, (row * 2 + col) as u32));
+            }
+        }
+        let analysis = analyze(0, &runs);
+        assert!(analysis.tables.is_empty());
+        assert_eq!(analysis.blocks.len(), 2);
+        for block in &analysis.blocks {
+            assert!(matches!(block.kind, BlockKind::Paragraph));
+            assert_eq!(block.lines.len(), 3);
+        }
+        assert_eq!(analysis.blocks[0].column, 0);
+        assert_eq!(analysis.blocks[1].column, 1);
+        assert_eq!(
+            analysis
+                .reading_order
+                .iter()
+                .map(|id| id.0)
+                .collect::<Vec<_>>(),
+            vec![0, 1]
+        );
+    }
+
+    #[test]
+    fn rejects_page_sized_prose_grid() {
+        let text = "alpha beta gamma delta";
+        let mut runs = Vec::new();
+        for (row, y) in [600.0, 585.84, 571.68].into_iter().enumerate() {
+            for (col, x) in [72.0, 200.0, 330.0].into_iter().enumerate() {
+                runs.push(wide_run(text, x, y, 80.0, 12.0, (row * 3 + col) as u32));
+            }
+        }
+        let analysis = analyze(0, &runs);
+        assert!(analysis.tables.is_empty());
+    }
+
+    #[test]
+    fn drops_line_end_hyphen() {
+        let runs = vec![
+            wide_run("Califor", 72.0, 600.0, 48.0, 12.0, 0),
+            wide_run("-", 120.0, 600.0, 5.0, 12.0, 1),
+            wide_run("nia’s diminished funding", 72.0, 585.84, 150.0, 12.0, 2),
+        ];
+        let analysis = analyze(0, &runs);
+        assert_eq!(analysis.blocks.len(), 2);
+        let paragraph = analysis
+            .blocks
+            .iter()
+            .find(|block| matches!(block.kind, BlockKind::Paragraph))
+            .expect("paragraph");
+        let text = paragraph.text();
+        assert!(!text.contains('-'), "{text:?}");
+        assert!(text.contains("Califor"));
+        assert!(text.contains("nia’s"));
+        assert!(
+            paragraph
+                .lines
+                .iter()
+                .flat_map(|line| line.runs.iter())
+                .all(|run| run.text != "-")
+        );
+        assert!(analysis.blocks.iter().any(|block| {
+            matches!(block.kind, BlockKind::Artifact) && block.text().contains('-')
+        }));
     }
 
     #[test]
