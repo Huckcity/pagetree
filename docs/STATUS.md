@@ -28,7 +28,7 @@ run as parallel workstreams (huge-build §4).**
 | J7 end-to-end | 83.3% | M1 gate | fail |
 
 Caveats: the corpus sample is small and mostly simple; J8's passing set has short structures.
-The two J1 failures are a rejected `/Lang` value and an untagged Link annotation. J5 is low
+Both J1 failures are the same gap: untagged Link annotations (ISO 14289-1 7.18.5); the `/Lang` decoding fix removed the earlier language failure. J5 is low
 because tables, lists and multi-column layout are not implemented yet. Nothing here is a
 release number.
 
