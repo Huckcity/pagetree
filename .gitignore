@@ -1,0 +1,10 @@
+/target
+/target-*
+/bench/corpus
+/bench/tools
+/bench/out
+node_modules
+/dist
+.env
+.env.*
+*.log
