@@ -609,6 +609,7 @@ fn check_type0_rules(
     num: u32,
     usage: Option<&FontUsage>,
     out: &mut Vec<Finding>,
+    ua2: bool,
 ) {
     let enc_obj = d.get("Encoding").map(|o| doc.resolve(o));
     let cid_dict = descendant_cid_font(doc, d);
@@ -639,7 +640,11 @@ fn check_type0_rules(
                 add_at(
                     out,
                     "ua-font-cmap-embed",
-                    "ISO 14289-1 7.21.3.3",
+                    if ua2 {
+                        "ISO 14289-2 8.4.5.4"
+                    } else {
+                        "ISO 14289-1 7.21.3.3"
+                    },
                     format!("non-standard CMap {name:?} is not embedded"),
                     false,
                     None,
@@ -659,7 +664,11 @@ fn check_type0_rules(
                     add_at(
                         out,
                         "ua-font-cmap-wmode",
-                        "ISO 14289-1 7.21.3.3",
+                        if ua2 {
+                            "ISO 14289-2 8.4.5.4"
+                        } else {
+                            "ISO 14289-1 7.21.3.3"
+                        },
                         format!(
                             "embedded CMap /WMode {stream_wmode} differs from dictionary /WMode {dict_wmode}"
                         ),
@@ -675,7 +684,11 @@ fn check_type0_rules(
                     add_at(
                         out,
                         "ua-font-cmap-usecmap",
-                        "ISO 14289-1 7.21.3.3",
+                        if ua2 {
+                            "ISO 14289-2 8.4.5.4"
+                        } else {
+                            "ISO 14289-1 7.21.3.3"
+                        },
                         format!("embedded CMap references non-standard CMap {ref_name:?}"),
                         false,
                         None,
@@ -701,7 +714,11 @@ fn check_type0_rules(
             add_at(
                 out,
                 "ua-font-cidsysteminfo",
-                "ISO 14289-1 7.21.3.1",
+                if ua2 {
+                    "ISO 14289-2 8.4.5.3.1"
+                } else {
+                    "ISO 14289-1 7.21.3.1"
+                },
                 "CIDSystemInfo of CIDFont and CMap are not compatible",
                 false,
                 None,
@@ -724,7 +741,11 @@ fn check_type0_rules(
             add_at(
                 out,
                 "ua-font-cidtogidmap",
-                "ISO 14289-1 7.21.3.2",
+                if ua2 {
+                    "ISO 14289-2 8.4.5.3.2"
+                } else {
+                    "ISO 14289-1 7.21.3.2"
+                },
                 "embedded CIDFontType2 has missing or invalid /CIDToGIDMap",
                 false,
                 None,
@@ -755,8 +776,10 @@ fn check_type0_rules(
         });
     let cff_cid_set = ff3_bytes.as_deref().and_then(cff_cids);
 
-    // 7.21.4.2 t2: CIDSet on subset embedded CIDFont must list all CIDs in the font program.
-    if let (Some(cid), Some(fd)) = (cid_dict, fd)
+    // 7.21.4.2 t2: CIDSet on subset embedded CIDFont must list all CIDs in the font program
+    // (UA-1 only; CIDSet is deprecated in PDF 2.0 / ISO 14289-2).
+    if !ua2
+        && let (Some(cid), Some(fd)) = (cid_dict, fd)
         && has_font_file
         && let Some(fname) =
             name_entry(doc, fd, "FontName").or_else(|| name_entry(doc, cid, "BaseFont"))
@@ -869,7 +892,11 @@ fn check_type0_rules(
                 add_at(
                     out,
                     "ua-font-widths",
-                    "ISO 14289-1 7.21.5",
+                    if ua2 {
+                        "ISO 14289-2 8.4.5.6"
+                    } else {
+                        "ISO 14289-1 7.21.5"
+                    },
                     format!(
                         "CID {c} width {dw_v} in font dictionary disagrees with font program width {pw_v:.1}"
                     ),
@@ -926,7 +953,11 @@ fn check_type0_rules(
             add_at(
                 out,
                 "ua-font-tounicode",
-                "ISO 14289-1 7.21.7",
+                if ua2 {
+                    "ISO 14289-2 8.4.5.8"
+                } else {
+                    "ISO 14289-1 7.21.7"
+                },
                 format!(
                     "composite font {:?} has character code 0x{code:X} with no Unicode mapping",
                     name_entry(doc, d, "BaseFont")
@@ -940,7 +971,11 @@ fn check_type0_rules(
             add_at(
                 out,
                 "ua-font-tounicode-invalid",
-                "ISO 14289-1 7.21.7",
+                if ua2 {
+                    "ISO 14289-2 8.4.5.8"
+                } else {
+                    "ISO 14289-1 7.21.7"
+                },
                 format!(
                     "ToUnicode mapping for code 0x{code:X} contains a forbidden code point (U+0000, U+FEFF or U+FFFE)"
                 ),
@@ -953,7 +988,11 @@ fn check_type0_rules(
             add_at(
                 out,
                 "ua-font-notdef",
-                "ISO 14289-1 7.21.8",
+                if ua2 {
+                    "ISO 14289-2 8.4.5.9"
+                } else {
+                    "ISO 14289-1 7.21.8"
+                },
                 format!("composite font references the .notdef glyph (CID {cid_val})"),
                 false,
                 None,
@@ -964,7 +1003,11 @@ fn check_type0_rules(
         add_at(
             out,
             "ua-font-tounicode",
-            "ISO 14289-1 7.21.7",
+            if ua2 {
+                "ISO 14289-2 8.4.5.8"
+            } else {
+                "ISO 14289-1 7.21.7"
+            },
             format!(
                 "composite font {:?} has no /ToUnicode CMap",
                 name_entry(doc, d, "BaseFont")
@@ -983,6 +1026,7 @@ fn check_simple_font_rules(
     num: u32,
     usage: Option<&FontUsage>,
     out: &mut Vec<Finding>,
+    ua2: bool,
 ) {
     let fd = descriptor(doc, d);
     let symbolic = fd.is_some_and(|f| bool_flag(doc, f, 4));
@@ -1006,8 +1050,31 @@ fn check_simple_font_rules(
                 add_at(
                     out,
                     "ua-font-symbolic-encoding",
-                    "ISO 14289-1 7.21.6",
+                    if ua2 {
+                        "ISO 14289-2 8.4.5.7"
+                    } else {
+                        "ISO 14289-1 7.21.6"
+                    },
                     "symbolic TrueType font has an /Encoding entry",
+                    false,
+                    None,
+                    Some(num),
+                );
+            }
+            if ua2
+                && tt_font.is_some()
+                && usage.is_none_or(|u| !u.rendered.is_empty())
+                && !tt_cmaps.iter().any(|c| {
+                    (c.platform == 3 && c.encoding == 0) || (c.platform == 1 && c.encoding == 0)
+                })
+            {
+                add_at(
+                    out,
+                    "ua2-font-tt-cmap",
+                    "ISO 14289-2 8.4.5.7",
+                    format!(
+                        "symbolic TrueType font {base_font:?} lacks (3,0) and (1,0) cmap subtables"
+                    ),
                     false,
                     None,
                     Some(num),
@@ -1052,9 +1119,32 @@ fn check_simple_font_rules(
                 add_at(
                     out,
                     "ua-font-tt-encoding",
-                    "ISO 14289-1 7.21.6",
+                    if ua2 {
+                        "ISO 14289-2 8.4.5.7"
+                    } else {
+                        "ISO 14289-1 7.21.6"
+                    },
                     format!(
                         "non-symbolic TrueType font {base_font:?} does not use MacRomanEncoding/WinAnsiEncoding with AGL-compliant Differences"
+                    ),
+                    false,
+                    None,
+                    Some(num),
+                );
+            }
+            if ua2
+                && tt_font.is_some()
+                && usage.is_none_or(|u| !u.rendered.is_empty())
+                && !tt_cmaps.iter().any(|c| {
+                    (c.platform == 3 && c.encoding == 1) || (c.platform == 1 && c.encoding == 0)
+                })
+            {
+                add_at(
+                    out,
+                    "ua2-font-tt-cmap",
+                    "ISO 14289-2 8.4.5.7",
+                    format!(
+                        "non-symbolic TrueType font {base_font:?} lacks (3,1) and (1,0) cmap subtables"
                     ),
                     false,
                     None,
@@ -1098,7 +1188,11 @@ fn check_simple_font_rules(
             add_at(
                 out,
                 "ua-font-widths",
-                "ISO 14289-1 7.21.5",
+                if ua2 {
+                    "ISO 14289-2 8.4.5.6"
+                } else {
+                    "ISO 14289-1 7.21.5"
+                },
                 format!(
                     "glyph code 0x{code:02X} width {dw} in font dictionary disagrees with font program width {pw:.1}"
                 ),
@@ -1149,7 +1243,11 @@ fn check_simple_font_rules(
             add_at(
                 out,
                 "ua-font-tounicode-invalid",
-                "ISO 14289-1 7.21.7",
+                if ua2 {
+                    "ISO 14289-2 8.4.5.8"
+                } else {
+                    "ISO 14289-1 7.21.7"
+                },
                 format!(
                     "ToUnicode mapping for code 0x{code:02X} contains a forbidden code point (U+0000, U+FEFF or U+FFFE)"
                 ),
@@ -1162,7 +1260,11 @@ fn check_simple_font_rules(
             add_at(
                 out,
                 "ua-font-notdef",
-                "ISO 14289-1 7.21.8",
+                if ua2 {
+                    "ISO 14289-2 8.4.5.9"
+                } else {
+                    "ISO 14289-1 7.21.8"
+                },
                 format!("font {base_font:?} references .notdef via character code 0x{code:02X}"),
                 false,
                 None,
@@ -1181,7 +1283,11 @@ fn check_simple_font_rules(
             add_at(
                 out,
                 "ua-font-tounicode",
-                "ISO 14289-1 7.21.7",
+                if ua2 {
+                    "ISO 14289-2 8.4.5.8"
+                } else {
+                    "ISO 14289-1 7.21.7"
+                },
                 format!("font {base_font:?} is used but has no /ToUnicode CMap"),
                 false,
                 None,
@@ -1273,9 +1379,56 @@ pub(crate) fn check(
 
         let usage = facts.font_usage.get(num);
         if subtype == "Type0" {
-            check_type0_rules(doc, d, *num, usage, out);
+            check_type0_rules(doc, d, *num, usage, out, false);
         } else {
-            check_simple_font_rules(doc, d, &subtype, *num, usage, out);
+            check_simple_font_rules(doc, d, &subtype, *num, usage, out, false);
+        }
+    }
+}
+
+/// PDF/UA-2 font validation (ISO 14289-2:2024 8.4.5).
+pub(crate) fn check_ua2(
+    doc: &Document,
+    facts: &ContentFacts,
+    out: &mut Vec<Finding>,
+    checks: &mut u32,
+) {
+    let mut seen: HashSet<u32> = HashSet::new();
+    for (num, obj) in doc.objects.iter() {
+        let Some(d) = obj.as_dict() else {
+            continue;
+        };
+        if !is_font(d) || !seen.insert(*num) {
+            continue;
+        }
+        let subtype = name_entry(doc, d, "Subtype").unwrap_or_default();
+        if !facts.used_fonts.contains(num) {
+            continue;
+        }
+        *checks += 8;
+        let usage = facts.font_usage.get(num);
+        let rendered = usage.is_none_or(|u| !u.rendered.is_empty());
+
+        // 8.4.5.5.1#1: every font used for rendering (renderingMode != 3) is embedded.
+        if subtype != "Type3" && rendered && !embedded(doc, d) {
+            add_at(
+                out,
+                "ua-font-embed",
+                "ISO 14289-2 8.4.5.5.1",
+                format!(
+                    "font {:?} used for rendering is not embedded",
+                    name_entry(doc, d, "BaseFont")
+                ),
+                false,
+                None,
+                Some(*num),
+            );
+        }
+
+        if subtype == "Type0" {
+            check_type0_rules(doc, d, *num, usage, out, true);
+        } else {
+            check_simple_font_rules(doc, d, &subtype, *num, usage, out, true);
         }
     }
 }

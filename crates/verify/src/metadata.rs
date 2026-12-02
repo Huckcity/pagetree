@@ -6,7 +6,7 @@ use pagetree_core::report::Finding;
 use pagetree_pdfobj::document::Document;
 use std::collections::BTreeMap;
 
-const UA_NS: &str = "http://www.aiim.org/pdfua/ns/id/";
+pub(crate) const UA_NS: &str = "http://www.aiim.org/pdfua/ns/id/";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct XmlTag {
@@ -83,7 +83,7 @@ fn parse_start_tag(inner: &str) -> Option<XmlTag> {
 
 /// A deliberately small XML well-formedness check. XMP is regular enough that this catches the
 /// malformed packets a browser or producer emits without pulling in a parser dependency.
-fn xml_well_formed(s: &str) -> bool {
+pub(crate) fn xml_well_formed(s: &str) -> bool {
     let b = s.as_bytes();
     let mut i = 0usize;
     let mut stack: Vec<Vec<u8>> = Vec::new();
@@ -175,7 +175,7 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
 
 /// Namespace prefix declarations anywhere in the packet. Scoped redefinitions are ignored; XMP
 /// packets declare the Dublin Core and PDF/UA namespaces once.
-fn namespaces(s: &str) -> BTreeMap<String, String> {
+pub(crate) fn namespaces(s: &str) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
     let b = s.as_bytes();
     let mut i = 0usize;
@@ -215,7 +215,7 @@ fn namespaces(s: &str) -> BTreeMap<String, String> {
 }
 
 /// Every prefixed element and attribute occurrence in the packet.
-fn prefixed_occurrences(s: &str) -> Vec<(String, String)> {
+pub(crate) fn prefixed_occurrences(s: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let b = s.as_bytes();
     let mut i = 0usize;
@@ -285,7 +285,7 @@ fn prefixed_occurrences(s: &str) -> Vec<(String, String)> {
 }
 
 /// Text inside the first element with this qualified name.
-fn element_text(s: &str, prefix: &str, local: &str) -> Option<String> {
+pub(crate) fn element_text(s: &str, prefix: &str, local: &str) -> Option<String> {
     let open = format!("<{prefix}:{local}");
     let close = format!("</{prefix}:{local}>");
     let mut from = 0usize;
@@ -328,7 +328,7 @@ fn strip_tags(s: &str) -> String {
 }
 
 /// Attribute value for a prefixed attribute such as `pdfuaid:part="1"`.
-fn attribute_value(s: &str, prefix: &str, local: &str) -> Option<String> {
+pub(crate) fn attribute_value(s: &str, prefix: &str, local: &str) -> Option<String> {
     let needle = format!("{prefix}:{local}");
     let mut from = 0usize;
     while let Some(rel) = s[from..].find(&needle) {

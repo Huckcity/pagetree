@@ -6,6 +6,7 @@ mod fonts;
 mod metadata;
 mod objects;
 mod structure;
+mod ua2;
 
 use pagetree_core::ir::Profile;
 use pagetree_core::report::{Finding, ReportStats, RuleId, Severity, ValidationReport};
@@ -114,6 +115,9 @@ fn info_title(doc: &Document) -> Option<String> {
 }
 
 pub fn validate(doc: &Document, profile: Profile) -> ValidationReport {
+    if profile == Profile::Ua2 {
+        return ua2::validate(doc);
+    }
     let start = Instant::now();
     let mut findings = Vec::new();
     let mut checks = 0u32;
@@ -324,7 +328,8 @@ fn encrypt_p_from_raw(bytes: &[u8]) -> Option<Option<i64>> {
 pub fn validate_bytes(bytes: &[u8], profile: Profile) -> Option<ValidationReport> {
     let doc = Document::load(bytes).ok()?;
     let mut report = validate(&doc, profile);
-    if doc.was_encrypted
+    if profile == Profile::Ua1
+        && doc.was_encrypted
         && doc.trailer.get("Encrypt").is_none()
         && let Some(p_opt) = encrypt_p_from_raw(bytes)
         && !p_opt.is_some_and(|p| (p & 512) == 512)
