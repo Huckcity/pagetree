@@ -1,0 +1,11 @@
+[package]
+name = "pagetree-forms"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+pagetree-core = { path = "../core" }
+pagetree-pdfobj = { path = "../pdfobj" }

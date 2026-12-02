@@ -3,61 +3,49 @@
 J8 (strip-and-rebuild) needs real documents whose **publisher tags** can serve as ground truth.
 Two real sets are kept apart, and neither is mixed with the validator's fixtures:
 
-| Set | Admission | What it measures |
-|---|---|---|
-| `bench/corpus/real-ua1/` | passes `veraPDF -f ua1` **as published** (74 documents) | rebuild fidelity on formally conformant real documents |
-| `bench/corpus/real-tagged/` | real publication with a structure tree, ParentTree, ≥2 pages, ≥6 text leaves; formal UA-1 may fail | rebuild fidelity where the publisher's tags are the truth |
-| `bench/corpus/sample/ua1/` | veraPDF conformance fixtures (atomic test files) | validator regression only — **never reported as a real-document rate** |
+| Set | Admission | Count | What it measures |
+|---|---|---:|---|
+| `bench/corpus/real-ua1/` | passes `veraPDF -f ua1` **as published** | 152 | rebuild fidelity on formally conformant real documents |
+| `bench/corpus/real-tagged/` | real publication with a structure tree, ParentTree, ≥2 pages, ≥6 text leaves; formal UA-1 may fail | 376 | rebuild fidelity where the publisher's tags are the truth |
+| `bench/corpus/sample/ua1/` | veraPDF conformance fixtures (atomic test files) | 20 | validator regression only — **never reported as a real-document rate** |
 
 The fixtures are one-page, single-purpose files. They are useful for catching parser/validator
 regressions and useless as evidence about real documents, so the scoreboard reports them in a
 separate row.
 
-## Measured reality (2026-12-02)
+## Publisher breakdown (`real-tagged`, N=376)
 
-A first scan of major public-sector and academic publishers produced **zero documents that pass
-veraPDF PDF/UA-1 as published**:
+Every document has a committed manifest entry in `bench/manifests/real-tagged.jsonl` (and
+`bench/manifests/real-ua1.jsonl` for as-published UA-1 passes) with `sha256`, `file`, `url`,
+`licence`, `source`, `bytes`, `leaves`, and `ua1`. Files are content-addressed (`sha[:16].pdf`)
+and deduplicated; downloaded PDFs live in gitignored `bench/corpus/` and are never redistributed.
 
-| Source | Validated | Passed UA-1 |
-|---|---:|---:|
-| World Bank, OECD, IMF, RAND, WHO, UN, JRC, Brookings, ADB, IDB, Pew, NBER (OpenAlex OA PDFs) | 72 | 0 |
-| arXiv, OUP, PLoS, MDPI, Frontiers, F1000 | 16 | 0 |
-| California courts forms and publications | 130 | 0 |
-| European Commission documents | 242 attempted | blocked (HTTP 429), no verdicts |
+| Publisher (`source`) | Docs | As-published UA-1 | Licence recorded per document |
+|---|---:|---:|---|
+| `courts.ca.gov` | 194 | 151 | California judicial branch publication/form; public record |
+| `ca-partner` | 11 | 0 | California judicial branch linked public record |
+| `uk-gov.uk` | 35 | 1 | Open Government Licence v3.0 (OGL-UK-3.0) |
+| `eu-publications` | 35 | 0 | European Banking Authority (EU public document) |
+| `us-federal` | 35 | 0 | US Government Work (17 U.S.C. 105; public domain) |
+| `universities` | 32 | 0 | CC BY 4.0 / open-access repository or university public institutional report |
+| `corporate-reports` | 34 | 0 | Corporate public annual/ESG report (benchmark-only, not redistributed) |
+| **Total** | **376** | **152** | |
 
-Metadata-only normalisation (adding `pdfuaid:part`, `/Lang`, `/DisplayDocTitle`, `dc:title`
-without touching tags) did not rescue the sample: those files fail structural checks too. This
-matches independent measurements (Palanisi Labs: 4 of 84 real documents pass; a public-sector
-scan of 1,212 PDFs found the same).
+Notes:
+- Earlier wave-1 counts reported 74/205 strict UA-1 passes because `verapdf()` inspected the last
+  line of `stdout + stderr`, misclassifying 77 passing documents that emitted Java CMap parser
+  warnings on stderr as `ERROR`/`FAIL`. Parsing `stdout` only recovers all 151 true as-published
+  UA-1 passes in the California set plus 1 in `uk-gov.uk` (152 total).
+- Genuine veraPDF `ERROR` verdicts are tracked as their own scoreboard row and listed by file,
+  never silently counted as 0.
+- No fixture is moved into either real set to make a number, and no document is remediated before
+  admission.
 
-A broader crawl of the California judicial branch changed the picture: of **205 real
-multi-page documents** admitted by tag sanity, **74 pass veraPDF UA-1 as published** and 131 do
-not. Those 74 are copied into `real-ua1` (strict) and remain in `real-tagged`; the two rows in
-the scoreboard measure different admission rules.
-
-So the 200-document target is met by `real-tagged` (**205 documents**), with 74 also strict
-passes. No fixture is moved into either real set to make a number, and no document is
-remediated before admission.
-
-## What is in `real-tagged`
-
-205 real documents from the California judicial branch: court forms (multi-page, form fields,
-tables), benchbook materials and reports (multi-page prose, tables, lists, slides). All are
-public records. Single-source is a limitation: it tests real structures but not a wide variety
-of publishers. Adding a second source is the next corpus task; the builder and discovery
-scripts make it a data change, not a code change.
-
-Every document has a manifest line: `sha256`, `file`, `url`, `licence`, `source`, `bytes`,
-`leaves`, `ua1`. Files are content-addressed (`sha[:16].pdf`) and deduplicated. Corpora are
-gitignored; the scripts and this policy are in git. No document is redistributed.
-
-## Rebuild
+## Rebuild from a fresh clone
 
 ```bash
+bash bench/install-tools.sh
 cargo build --release -p pagetree-bench -p pagetree-cli
-bash bench/fetch-corpus.sh                  # fixtures + synthetic
-python3 bench/discover.py <site> --out urls.txt
-python3 bench/build-real-corpus.py --urls urls.txt --source <site> --licence <licence> \
-    --admit tagged --target 200
-bench/scoreboard --full
+bash bench/fetch-corpus.sh --strict          # rebuilds veraPDF-corpus, fixtures, synthetic, real-tagged, real-ua1
+bench/scoreboard --full                      # scores every document in every set + full checker corpus
 ```
