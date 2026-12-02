@@ -216,8 +216,11 @@ fn truth(args: &[String]) -> ExitCode {
             .unwrap_or_default();
         let role = resolve_role(role_map, &raw_role);
         let Some(k) = d.get("K") else { return };
-        let items: Vec<Object> = match doc.resolve(k) {
+        let items: Vec<Object> = match k {
             Object::Array(a) => a.clone(),
+            Object::Ref(_) if doc.resolve(k).as_array().is_some() => {
+                doc.resolve(k).as_array().cloned().unwrap_or_default()
+            }
             other => vec![other.clone()],
         };
         let mut mcids: Vec<(u32, u32)> = Vec::new(); // (page, mcid)
@@ -309,8 +312,11 @@ fn truth(args: &[String]) -> ExitCode {
         && let Some(root) = doc.get(root_ref).and_then(|o| o.as_dict())
         && let Some(k) = root.get("K")
     {
-        let items: Vec<Object> = match doc.resolve(k) {
+        let items: Vec<Object> = match k {
             Object::Array(a) => a.clone(),
+            Object::Ref(_) if doc.resolve(k).as_array().is_some() => {
+                doc.resolve(k).as_array().cloned().unwrap_or_default()
+            }
             other => vec![other.clone()],
         };
         for it in &items {
