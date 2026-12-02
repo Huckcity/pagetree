@@ -1,24 +1,36 @@
 #!/usr/bin/env python3
-"""veraPDF judge: print PASS or FAIL for a file and profile."""
+"""veraPDF judge: print PASS, FAIL, or ERROR for a file and profile."""
+import os
 import subprocess
 import sys
 
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+
+
+def parse_verapdf_stdout(stdout: str) -> str:
+    """Parse veraPDF --format text stdout only (stderr may carry Java parser warnings)."""
+    lines = [l.strip() for l in stdout.splitlines() if l.strip()]
+    for line in reversed(lines):
+        if line.startswith("PASS ") or line == "PASS":
+            return "PASS"
+        if line.startswith("FAIL ") or line == "FAIL":
+            return "FAIL"
+    return "ERROR"
+
 
 def verapdf(path: str, flavour: str = "ua1") -> str:
-    exe = "bench/tools/verapdf/verapdf"
-    p = subprocess.run(
-        [exe, "-f", flavour, "--format", "text", path],
-        capture_output=True,
-        text=True,
-        timeout=180,
-    )
-    out = (p.stdout + p.stderr).strip().splitlines()
-    last = out[-1] if out else ""
-    if last.startswith("PASS"):
-        return "PASS"
-    if last.startswith("FAIL"):
-        return "FAIL"
-    return "ERROR"
+    exe = os.path.join(ROOT, "bench", "tools", "verapdf", "verapdf")
+    try:
+        p = subprocess.run(
+            [exe, "-f", flavour, "--format", "text", path],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=180,
+        )
+    except Exception:
+        return "ERROR"
+    return parse_verapdf_stdout(p.stdout)
 
 
 if __name__ == "__main__":

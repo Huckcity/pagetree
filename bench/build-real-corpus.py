@@ -41,7 +41,7 @@ def fetch(url: str) -> bytes | None:
         return None
 
 
-def verapdf(path: str) -> bool:
+def verapdf(path: str) -> str:
     try:
         p = subprocess.run(
             [VERA, "-f", "ua1", "--format", "text", path],
@@ -49,10 +49,15 @@ def verapdf(path: str) -> bool:
             text=True,
             timeout=180,
         )
-        lines = (p.stdout + p.stderr).strip().splitlines()
-        return bool(lines) and lines[-1].startswith("PASS")
+        lines = [l.strip() for l in p.stdout.splitlines() if l.strip()]
+        for line in reversed(lines):
+            if line.startswith("PASS ") or line == "PASS":
+                return "PASS"
+            if line.startswith("FAIL ") or line == "FAIL":
+                return "FAIL"
+        return "ERROR"
     except Exception:
-        return False
+        return "ERROR"
 
 
 def structure_ok(path: str) -> tuple[bool, int]:
@@ -110,7 +115,8 @@ def main() -> None:
             f.write(data)
             path = f.name
         try:
-            passes = verapdf(path)
+            verdict = verapdf(path)
+            passes = verdict == "PASS"
             if args.admit == "pass" and not passes:
                 return None
             ok, leaves = structure_ok(path)

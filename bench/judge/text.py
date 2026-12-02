@@ -9,7 +9,11 @@ import sys
 
 def text(pdf: str) -> str:
     p = subprocess.run(
-        ["pdftotext", "-layout", pdf, "-"], capture_output=True, text=True, timeout=180
+        ["pdftotext", "-layout", pdf, "-"],
+        capture_output=True,
+        text=True,
+        errors="replace",
+        timeout=180,
     )
     return p.stdout
 

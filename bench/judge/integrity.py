@@ -27,6 +27,7 @@ def main() -> None:
         ["gs", "-dNOPAUSE", "-dBATCH", "-sDEVICE=nullpage", path],
         capture_output=True,
         text=True,
+        errors="replace",
         timeout=180,
     )
     result["gs"] = p.returncode == 0

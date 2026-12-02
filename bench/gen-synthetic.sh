@@ -8,8 +8,13 @@ OUT=$ROOT/bench/corpus/synthetic/pdf
 mkdir -p "$SRC" "$OUT"
 command -v soffice >/dev/null || { echo "soffice missing" >&2; exit 1; }
 
+FORCE=${1:-}
+
 make_doc() {
   local n=$1 title=$2
+  if [ "$FORCE" != "--force" ] && [ -f "$SRC/doc$n.html" ] && [ -f "$OUT/doc$n.pdf" ]; then
+    return 0
+  fi
   cat > "$SRC/doc$n.html" <<HTML
 <html><head><meta charset="utf-8"><title>$title</title></head><body>
 <h1>$title</h1>
