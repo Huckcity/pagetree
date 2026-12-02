@@ -17,6 +17,7 @@ pub enum EditError {
     NoPage(u32),
     NoCatalog,
     BadContents(String),
+    RunMismatch(String),
 }
 
 impl fmt::Display for EditError {
@@ -25,6 +26,7 @@ impl fmt::Display for EditError {
             EditError::NoPage(p) => write!(f, "no page {p}"),
             EditError::NoCatalog => write!(f, "no catalog"),
             EditError::BadContents(m) => write!(f, "bad page contents: {m}"),
+            EditError::RunMismatch(m) => write!(f, "text run mismatch: {m}"),
         }
     }
 }
@@ -151,14 +153,24 @@ fn is_text_op(op: &Op) -> bool {
     op.is("Tj") || op.is("TJ") || op.is("'") || op.is("\"")
 }
 
-/// Rewrite one page's content so each text-showing operation is tagged with its MCID (or marked
-/// as an artifact). Existing structure tagged content is removed first; optional-content BDCs
-/// are left alone. Returns the number of text operations tagged.
+/// Rewrite one page's content so each coalesced run of text-showing operations is tagged with
+/// its MCID (or marked as an artifact). `specs[i]` and `run_lengths[i]` describe run `i`, in
+/// content order; `specs.len()` and `run_lengths.len()` must agree. Existing structure tagged
+/// content is removed first; optional-content BDCs are left alone. Returns the number of text
+/// operations tagged.
 pub fn inject_marked_content(
     doc: &mut Document,
     index: u32,
     specs: &[McidSpec],
+    run_lengths: &[u32],
 ) -> Result<usize, EditError> {
+    if specs.len() != run_lengths.len() {
+        return Err(EditError::RunMismatch(format!(
+            "{} tag specs for {} text runs",
+            specs.len(),
+            run_lengths.len()
+        )));
+    }
     let raw = page_content(doc, index)?;
     let ops = content::parse(&raw);
     // 1. Remove the old structure tags; keep optional-content BDCs.
@@ -183,13 +195,48 @@ pub fn inject_marked_content(
         }
         cleaned.push(op);
     }
-    // 2. Tag every text operation; wrap everything else as an artifact.
+    let text_ops = cleaned.iter().filter(|op| is_text_op(op)).count();
+    let covered: u64 = run_lengths.iter().map(|&n| u64::from(n)).sum();
+    if covered != text_ops as u64 {
+        return Err(EditError::RunMismatch(format!(
+            "run lengths cover {covered} of {text_ops} text operations"
+        )));
+    }
+    // 2. One marked-content sequence per run; wrap the content between runs as artifacts.
     let mut out: Vec<Op> = Vec::with_capacity(cleaned.len() + specs.len() * 2);
     let mut i = 0usize;
+    let mut run = 0usize;
     let mut tagged = 0usize;
     while i < cleaned.len() {
         if is_text_op(&cleaned[i]) {
-            let spec = specs.get(tagged).copied().unwrap_or(McidSpec::Artifact);
+            let Some(&spec) = specs.get(run) else {
+                return Err(EditError::RunMismatch(format!(
+                    "more text runs than tag specs ({} of {})",
+                    run + 1,
+                    specs.len()
+                )));
+            };
+            let Some(&length) = run_lengths.get(run) else {
+                return Err(EditError::RunMismatch(format!("run {run} has no length")));
+            };
+            let start = i;
+            let mut seen = 0usize;
+            while i < cleaned.len() && seen < length as usize {
+                if cleaned[i].is("BDC") || cleaned[i].is("BMC") || cleaned[i].is("EMC") {
+                    return Err(EditError::RunMismatch(format!(
+                        "run {run} spans marked content"
+                    )));
+                }
+                if is_text_op(&cleaned[i]) {
+                    seen += 1;
+                }
+                i += 1;
+            }
+            if seen != length as usize {
+                return Err(EditError::RunMismatch(format!(
+                    "run {run} has {seen} of {length} text operations"
+                )));
+            }
             match spec {
                 McidSpec::Tagged(mcid) => {
                     let mut props = Dict::new();
@@ -209,10 +256,10 @@ pub fn inject_marked_content(
                     ));
                 }
             }
-            out.push(cleaned[i].clone());
+            out.extend_from_slice(&cleaned[start..i]);
             out.push(Op::new("EMC", Vec::new()));
-            tagged += 1;
-            i += 1;
+            tagged += seen;
+            run += 1;
         } else {
             let start = i;
             while i < cleaned.len() && !is_text_op(&cleaned[i]) {
@@ -228,6 +275,12 @@ pub fn inject_marked_content(
             out.extend_from_slice(&cleaned[start..i]);
             out.push(Op::new("EMC", Vec::new()));
         }
+    }
+    if run != specs.len() {
+        return Err(EditError::RunMismatch(format!(
+            "tagged {run} of {} text runs",
+            specs.len()
+        )));
     }
     let bytes = content::serialize(&out);
     replace_page_content(doc, index, bytes)?;
@@ -984,5 +1037,58 @@ mod tests {
                 .collect();
             assert_eq!(headers, vec![th_refs[i]]);
         }
+    }
+
+    fn mcids_in(content: &[u8]) -> Vec<i64> {
+        content::parse(content)
+            .iter()
+            .filter_map(|op| {
+                (op.is("BDC"))
+                    .then(|| {
+                        op.args
+                            .get(1)
+                            .and_then(|o| o.as_dict())
+                            .and_then(|d| d.get("MCID"))
+                            .and_then(|o| o.as_i64())
+                    })
+                    .flatten()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn one_mcid_wraps_a_whole_text_run() {
+        let mut doc = test_doc_with_content(b"BT /F1 12 Tf 72 700 Td (A) Tj (B) Tj (C) Tj ET");
+        let tagged = inject_marked_content(&mut doc, 0, &[McidSpec::Tagged(0)], &[3]).unwrap();
+        assert_eq!(tagged, 3);
+        let content = page_content(&doc, 0).unwrap();
+        assert_eq!(mcids_in(&content), vec![0]);
+        let ops = content::parse(&content);
+        let start = ops
+            .iter()
+            .position(|op| {
+                op.is("BDC")
+                    && op
+                        .args
+                        .get(1)
+                        .and_then(|o| o.as_dict())
+                        .and_then(|d| d.get("MCID"))
+                        .and_then(|o| o.as_i64())
+                        == Some(0)
+            })
+            .unwrap();
+        assert!(ops[start + 1].is("Tj"));
+        assert!(ops[start + 2].is("Tj"));
+        assert!(ops[start + 3].is("Tj"));
+        assert!(ops[start + 4].is("EMC"));
+    }
+
+    #[test]
+    fn spec_and_run_length_mismatch_is_an_error() {
+        let mut doc = test_doc_with_content(b"BT /F1 12 Tf 72 700 Td (A) Tj (B) Tj ET");
+        let err = inject_marked_content(&mut doc, 0, &[McidSpec::Tagged(0)], &[1, 1]).unwrap_err();
+        assert!(matches!(err, EditError::RunMismatch(_)));
+        let err = inject_marked_content(&mut doc, 0, &[McidSpec::Tagged(0)], &[1]).unwrap_err();
+        assert!(matches!(err, EditError::RunMismatch(_)));
     }
 }

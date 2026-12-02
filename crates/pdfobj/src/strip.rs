@@ -23,7 +23,7 @@ mod tests {
     #[test]
     fn strip_removes_structure_and_marked_content() {
         let mut doc = test_doc_with_content(b"BT /F1 12 Tf 72 700 Td (Hello) Tj ET");
-        edit::inject_marked_content(&mut doc, 0, &[McidSpec::Tagged(0)]).unwrap();
+        edit::inject_marked_content(&mut doc, 0, &[McidSpec::Tagged(0)], &[1]).unwrap();
         edit::build_structure_tree(&mut doc, &test_heading_tree(), &[1]).unwrap();
         edit::set_marked(&mut doc);
         let tagged = writer::write(&doc, &doc.version.clone());

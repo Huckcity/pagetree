@@ -182,10 +182,15 @@ pub fn fix(pdf: &[u8], opts: &Options) -> Result<FixOutput, Error> {
     let limit = opts.max_pages.unwrap_or(page_count).min(page_count);
     let mut analyses: Vec<PageAnalysis> = Vec::with_capacity(limit as usize);
     let mut mcid_counts: Vec<u32> = Vec::with_capacity(limit as usize);
+    let mut run_lengths: Vec<Vec<u32>> = Vec::with_capacity(limit as usize);
     for i in 0..limit {
-        let runs = pagetree_pdftext::extract(&doc, i)?;
+        let mut runs = pagetree_pdftext::extract(&doc, i)?;
+        mcid_counts.push(runs.len() as u32);
+        run_lengths.push(runs.iter().map(|r| r.source_count).collect());
+        // One MCID covers every run, including a run whose glyphs decode to no text; layout
+        // only sees runs that carry text.
+        runs.retain(|r| !r.text.is_empty());
         analyses.push(pagetree_layout::analyze(i, &runs));
-        mcid_counts.push(pagetree_pdftext::text_op_count(&doc, i)?);
     }
     let mut tree = pagetree_structgen::synthesize(&analyses);
     // MCIDs are page-local: keep one artifact set per page, in page order.
@@ -208,7 +213,7 @@ pub fn fix(pdf: &[u8], opts: &Options) -> Result<FixOutput, Error> {
                 }
             })
             .collect();
-        edit::inject_marked_content(&mut doc, i, &specs)
+        edit::inject_marked_content(&mut doc, i, &specs, &run_lengths[i as usize])
             .map_err(|e| Error::Internal(e.to_string()))?;
     }
     edit::build_structure_tree(&mut doc, &tree, &mcid_counts)
