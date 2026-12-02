@@ -450,6 +450,7 @@ pub fn extract(doc: &Document, page_index: u32) -> Result<Vec<TextRun>, Error> {
                 mcid: Some(source_index),
                 advance,
                 source_index,
+                source_count: 1,
             });
         }
         source_index += 1;
