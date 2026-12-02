@@ -130,6 +130,67 @@ impl pagetree_core::api::DocumentReader for PdfDoc {
     }
 }
 
+fn is_pua(c: char) -> bool {
+    ('\u{E000}'..='\u{F8FF}').contains(&c)
+        || ('\u{F0000}'..='\u{FFFFD}').contains(&c)
+        || ('\u{100000}'..='\u{10FFFD}').contains(&c)
+}
+
+fn sanitize_pua_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if is_pua(c) {
+            // Common Wingdings / Symbol bullet and checkbox PUA codepoints -> standard Unicode.
+            match c {
+                '\u{F0B7}' | '\u{F0A7}' | '\u{F076}' | '\u{F0D8}' | '\u{F0FC}' | '\u{F06E}'
+                | '\u{F06F}' | '\u{F071}' | '\u{F0A8}' => out.push('\u{2022}'),
+                _ => out.push(' '),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    let trimmed = out.trim();
+    if trimmed.is_empty() {
+        "\u{2022}".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// For PDF/UA-2 (ISO 14289-2 clause 8.4.3), any real content that maps to Unicode PUA codepoints
+/// must be covered by a non-PUA `/ActualText` or `/Alt` on an enclosing structure element.
+fn add_pua_actual_text(
+    node: &mut StructNode,
+    page: usize,
+    run_text: &[std::collections::HashMap<Mcid, &str>],
+) {
+    let mut has_direct_mcid = false;
+    let mut has_pua = false;
+    let mut combined = String::new();
+    for child in &mut node.children {
+        match child {
+            StructChild::Mcid(m) => {
+                has_direct_mcid = true;
+                if let Some(txt) = run_text.get(page).and_then(|map| map.get(m)) {
+                    if txt.chars().any(is_pua) {
+                        has_pua = true;
+                    }
+                    if !combined.is_empty() && !combined.ends_with(' ') && !txt.starts_with(' ') {
+                        combined.push(' ');
+                    }
+                    combined.push_str(txt);
+                }
+            }
+            StructChild::Node(n) => add_pua_actual_text(n, page, run_text),
+            StructChild::Object(_) => {}
+        }
+    }
+    if has_direct_mcid && has_pua && node.actual_text.is_none() {
+        node.actual_text = Some(sanitize_pua_text(&combined));
+    }
+}
+
 /// Largest `NodeId` currently used in `node`'s subtree.
 fn max_node_id(node: &StructNode) -> u32 {
     let mut best = node.id;
@@ -316,6 +377,21 @@ pub fn fix(pdf: &[u8], opts: &Options) -> Result<FixOutput, Error> {
         Profile::Ua1 => 1,
         Profile::Ua2 => 2,
     };
+    if part == 2 {
+        let run_text: Vec<std::collections::HashMap<Mcid, &str>> = page_runs
+            .iter()
+            .map(|runs| {
+                runs.iter()
+                    .map(|r| (r.source_index, r.text.as_str()))
+                    .collect()
+            })
+            .collect();
+        for (page, child) in tree.root.children.iter_mut().enumerate() {
+            if let StructChild::Node(n) = child {
+                add_pua_actual_text(n, page, &run_text);
+            }
+        }
+    }
     edit::build_structure_tree_for_profile(&mut doc, &tree, &mcid_counts, part)
         .map_err(|e| Error::Internal(e.to_string()))?;
     edit::repair_document_ua1(&mut doc);

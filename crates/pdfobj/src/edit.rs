@@ -1545,10 +1545,15 @@ fn apply_pdfua2_to_elem(
     };
     let needs_list_attr = is_list && has_lbl_in_list && !has_valid_list_numbering(doc, &d);
     let is_note = d.name("S") == Some(b"Note");
+    let is_blockquote = d.name("S") == Some(b"BlockQuote");
     if let Some(ed) = doc.get_mut(elem).and_then(|o| o.as_dict_mut()) {
         ed.set("NS", Object::Ref(ns_ref));
         if is_note {
             ed.set("S", Object::Name(b"FENote".to_vec()));
+        } else if is_blockquote {
+            // PDF 2.0 (ISO 32000-2) dropped BlockQuote from the standard namespace;
+            // map direct-MCID BlockQuote elements to standard P in http://iso.org/pdf2/ssn.
+            ed.set("S", Object::Name(b"P".to_vec()));
         }
         if let Some(alt_bytes) = synced_alt {
             ed.set("Alt", Object::String(alt_bytes));
@@ -1725,8 +1730,13 @@ pub fn set_pdfua2_namespaces(doc: &mut Document) {
                 .and_then(|o| o.as_i64())
                 .unwrap_or(0);
             if flags & 2 == 0 && ad.name("Subtype") == Some(b"Widget") {
-                let encoded = match non_empty_string_entry(doc, &ad, "Contents") {
-                    Some(existing) => crate::xmp::encode_text(&existing),
+                let encoded = match ad
+                    .get("Contents")
+                    .map(|o| doc.resolve(o))
+                    .and_then(|o| o.as_string())
+                    .filter(|b| !b.is_empty())
+                {
+                    Some(existing_raw) => existing_raw.to_vec(),
                     None => {
                         let contents = derive_widget_tu(doc, annot);
                         let enc = crate::xmp::encode_text(&contents);
@@ -1737,6 +1747,13 @@ pub fn set_pdfua2_namespaces(doc: &mut Document) {
                     }
                 };
                 widget_contents.insert(annot, encoded);
+            } else if let Some(existing_raw) = ad
+                .get("Contents")
+                .map(|o| doc.resolve(o))
+                .and_then(|o| o.as_string())
+                .map(|b| b.to_vec())
+            {
+                widget_contents.insert(annot, existing_raw);
             }
         }
     }
