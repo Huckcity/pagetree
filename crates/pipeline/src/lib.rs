@@ -4,7 +4,7 @@ use pagetree_core::Error;
 use pagetree_core::api::DocumentReader;
 use pagetree_core::ir::{
     AltText, BlockKind, FormField, ImageBlock, Mcid, Options, Page, PageAnalysis, PageIndex,
-    Profile, Role, Rotation, StructChild, StructNode, StructureTree, TextRun,
+    Profile, Rect, Role, Rotation, StructChild, StructNode, StructureTree, TextRun,
 };
 use pagetree_core::report::{Change, FixOutput, FixStats};
 use pagetree_pdfobj::document::Document;
@@ -130,6 +130,17 @@ impl pagetree_core::api::DocumentReader for PdfDoc {
     }
 }
 
+/// Largest `NodeId` currently used in `node`'s subtree.
+fn max_node_id(node: &StructNode) -> u32 {
+    let mut best = node.id;
+    for child in &node.children {
+        if let StructChild::Node(n) = child {
+            best = best.max(max_node_id(n));
+        }
+    }
+    best
+}
+
 /// Pull Artifact nodes out of the tree and return their MCIDs. Artifacts are content-level in
 /// PDF/UA: they must be marked in the content stream, not represented as structure elements.
 fn prune_artifacts(node: &mut StructNode, page: usize, out: &mut [HashSet<Mcid>]) {
@@ -185,16 +196,24 @@ pub fn fix(pdf: &[u8], opts: &Options) -> Result<FixOutput, Error> {
     let limit = opts.max_pages.unwrap_or(page_count).min(page_count);
     let mut analyses: Vec<PageAnalysis> = Vec::with_capacity(limit as usize);
     let mut page_runs: Vec<Vec<TextRun>> = Vec::with_capacity(limit as usize);
+    let mut page_images: Vec<Vec<ImageBlock>> = Vec::with_capacity(limit as usize);
+    let mut page_boxes: Vec<Rect> = Vec::with_capacity(limit as usize);
+    let mut text_mcid_counts: Vec<u32> = Vec::with_capacity(limit as usize);
     let mut mcid_counts: Vec<u32> = Vec::with_capacity(limit as usize);
     let mut run_lengths: Vec<Vec<u32>> = Vec::with_capacity(limit as usize);
     for i in 0..limit {
         let mut runs = pagetree_pdftext::extract(&doc, i)?;
-        mcid_counts.push(runs.len() as u32);
+        let n_runs = runs.len() as u32;
+        text_mcid_counts.push(n_runs);
+        mcid_counts.push(n_runs);
         run_lengths.push(runs.iter().map(|r| r.source_count).collect());
         // One MCID covers every run, including a run whose glyphs decode to no text; layout
         // only sees runs that carry text.
         runs.retain(|r| !r.text.is_empty());
-        analyses.push(pagetree_layout::analyze(i, &runs));
+        let crop_box = pagetree_pdftext::page_crop_box(&doc, i);
+        analyses.push(pagetree_layout::analyze_page(i, &runs, crop_box));
+        page_boxes.push(crop_box.unwrap_or(Rect::new(0.0, 0.0, 612.0, 792.0)));
+        page_images.push(pagetree_pdftext::extract_images(&doc, i)?);
         page_runs.push(runs);
     }
     let mut tree = pagetree_structgen::synthesize(&analyses);
@@ -206,10 +225,74 @@ pub fn fix(pdf: &[u8], opts: &Options) -> Result<FixOutput, Error> {
         }
     }
 
+    // Classify page images into content Figures (with caption/fallback /Alt + CTM /BBox) vs
+    // decorative Artifacts, allocating Figure MCIDs after each page's text MCIDs.
+    let image_decisions =
+        pagetree_alttext::classify_document_images(&page_images, &analyses, &page_boxes, opts);
+    let mut next_node_id = max_node_id(&tree.root) + 1;
+    let mut image_specs_per_page: Vec<Vec<McidSpec>> = Vec::with_capacity(limit as usize);
+    let mut figure_changes: Vec<Change> = Vec::new();
+    let mut figures_tagged = 0u32;
+    let mut alt_texts_added = 0u32;
+    let mut image_artifacts = 0u32;
+    for page in 0..limit as usize {
+        let imgs = &page_images[page];
+        let decisions = &image_decisions[page];
+        let mut specs = Vec::with_capacity(imgs.len());
+        for (img, dec) in imgs.iter().zip(decisions.iter()) {
+            let valid_alt = dec
+                .alt
+                .as_ref()
+                .filter(|a| !a.decorative && !a.text.trim().is_empty());
+            if dec.decorative || valid_alt.is_none() {
+                specs.push(McidSpec::Artifact);
+                image_artifacts += 1;
+                if let Some(obj) = img.object {
+                    figure_changes.push(Change::AltText {
+                        object: obj,
+                        decorative: true,
+                    });
+                }
+            } else {
+                let mcid = mcid_counts[page];
+                mcid_counts[page] += 1;
+                specs.push(McidSpec::Tagged(mcid));
+                let mut fig = StructNode::new(next_node_id, Role::Figure);
+                next_node_id += 1;
+                fig.alt = valid_alt.map(|a| a.text.clone());
+                if img.bbox.x0.is_finite()
+                    && img.bbox.y0.is_finite()
+                    && img.bbox.x1.is_finite()
+                    && img.bbox.y1.is_finite()
+                    && img.bbox.area() > 0.0
+                {
+                    fig.bbox = Some(img.bbox);
+                }
+                fig.children.push(StructChild::Mcid(mcid));
+                if let Some(StructChild::Node(sect)) = tree.root.children.get_mut(page) {
+                    sect.children.push(StructChild::Node(fig));
+                }
+                figures_tagged += 1;
+                alt_texts_added += 1;
+                figure_changes.push(Change::Figure {
+                    page: page as PageIndex,
+                    object: img.object,
+                });
+                if let Some(obj) = img.object {
+                    figure_changes.push(Change::AltText {
+                        object: obj,
+                        decorative: false,
+                    });
+                }
+            }
+        }
+        image_specs_per_page.push(specs);
+    }
+
     let form_changes = pagetree_forms::repair_document_forms(&mut doc, &page_runs);
 
     for i in 0..limit {
-        let n = mcid_counts[i as usize];
+        let n = text_mcid_counts[i as usize];
         let artifacts = &artifact_sets[i as usize];
         let specs: Vec<McidSpec> = (0..n)
             .map(|m| {
@@ -220,8 +303,14 @@ pub fn fix(pdf: &[u8], opts: &Options) -> Result<FixOutput, Error> {
                 }
             })
             .collect();
-        edit::inject_marked_content(&mut doc, i, &specs, &run_lengths[i as usize])
-            .map_err(|e| Error::Internal(e.to_string()))?;
+        edit::inject_marked_content_with_images(
+            &mut doc,
+            i,
+            &specs,
+            &run_lengths[i as usize],
+            &image_specs_per_page[i as usize],
+        )
+        .map_err(|e| Error::Internal(e.to_string()))?;
     }
     let part = match opts.profile {
         Profile::Ua1 => 1,
@@ -286,10 +375,13 @@ pub fn fix(pdf: &[u8], opts: &Options) -> Result<FixOutput, Error> {
         Change::DisplayDocTitle,
     ];
     changes.extend(form_changes);
+    changes.extend(figure_changes);
     let mut stats = FixStats {
         pages: limit,
         duration_ms: 0,
-        artifacts: artifact_sets.iter().map(|s| s.len() as u32).sum(),
+        figures: figures_tagged,
+        alt_texts: alt_texts_added,
+        artifacts: artifact_sets.iter().map(|s| s.len() as u32).sum::<u32>() + image_artifacts,
         ..Default::default()
     };
     for a in &analyses {
@@ -333,12 +425,16 @@ pub fn is_decorative(
     page_box: pagetree_core::ir::Rect,
     opts: &Options,
 ) -> bool {
-    let area = image.bbox.area();
-    let page_area = page_box.area().max(1.0);
-    area / page_area < opts.decorative_area_threshold
+    let empty = PageAnalysis {
+        page: 0,
+        blocks: Vec::new(),
+        tables: Vec::new(),
+        reading_order: Vec::new(),
+    };
+    pagetree_alttext::is_decorative_image(image, &empty, page_box, false, opts)
 }
 
-/// Placeholder for the M2 form engine: returns the fields it would repair.
+/// Return form fields missing accessible tooltips.
 pub fn fields_to_repair(doc: &PdfDoc) -> Vec<FormField> {
     pagetree_pdftext::form_fields(&doc.doc)
         .into_iter()
@@ -346,18 +442,120 @@ pub fn fields_to_repair(doc: &PdfDoc) -> Vec<FormField> {
         .collect()
 }
 
-/// Stand-in for the M2 alt-text engine so surfaces can render the decision today.
+/// Alt-text classification decision for one image against a default page frame.
 pub fn alt_text_decision(image: &ImageBlock, opts: &Options) -> Option<AltText> {
-    if image.object.is_none() && image.bbox.area() <= 0.0 {
-        return None;
+    let empty = PageAnalysis {
+        page: 0,
+        blocks: Vec::new(),
+        tables: Vec::new(),
+        reading_order: Vec::new(),
+    };
+    pagetree_alttext::classify_image(
+        image,
+        &empty,
+        Rect::new(0.0, 0.0, 612.0, 792.0),
+        false,
+        opts,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pagetree_pdfobj::object::Stream;
+
+    fn minimal_pdf_with_image(content: &[u8]) -> Vec<u8> {
+        let mut doc = Document {
+            version: "1.7".to_string(),
+            ..Default::default()
+        };
+        let mut font = Dict::new();
+        font.set("Type", Object::name("Font"));
+        font.set("Subtype", Object::name("Type1"));
+        font.set("BaseFont", Object::name("Helvetica"));
+        let font_id = doc.add(Object::Dict(font));
+
+        let mut img_dict = Dict::new();
+        img_dict.set("Type", Object::name("XObject"));
+        img_dict.set("Subtype", Object::name("Image"));
+        img_dict.set("Width", Object::Int(1));
+        img_dict.set("Height", Object::Int(1));
+        img_dict.set("ColorSpace", Object::name("DeviceRGB"));
+        img_dict.set("BitsPerComponent", Object::Int(8));
+        img_dict.set("Length", Object::Int(3));
+        let img_id = doc.add(Object::Stream(Stream {
+            dict: img_dict,
+            data: vec![0, 128, 255],
+        }));
+
+        let mut fonts = Dict::new();
+        fonts.set("F1", Object::Ref(font_id));
+        let mut xobjs = Dict::new();
+        xobjs.set("Im0", Object::Ref(img_id));
+        let mut res = Dict::new();
+        res.set("Font", Object::Dict(fonts));
+        res.set("XObject", Object::Dict(xobjs));
+
+        let mut cdict = Dict::new();
+        cdict.set("Length", Object::Int(content.len() as i64));
+        let cid = doc.add(Object::Stream(Stream {
+            dict: cdict,
+            data: content.to_vec(),
+        }));
+
+        let mut page = Dict::new();
+        page.set("Type", Object::name("Page"));
+        page.set("Parent", Object::Ref(100));
+        page.set(
+            "MediaBox",
+            Object::Array(vec![
+                Object::Int(0),
+                Object::Int(0),
+                Object::Int(612),
+                Object::Int(792),
+            ]),
+        );
+        page.set("Resources", Object::Dict(res));
+        page.set("Contents", Object::Ref(cid));
+        let page_id = doc.add(Object::Dict(page));
+
+        let mut pages = Dict::new();
+        pages.set("Type", Object::name("Pages"));
+        pages.set("Kids", Object::Array(vec![Object::Ref(page_id)]));
+        pages.set("Count", Object::Int(1));
+        doc.objects.insert(100, Object::Dict(pages));
+
+        let mut cat = Dict::new();
+        cat.set("Type", Object::name("Catalog"));
+        cat.set("Pages", Object::Ref(100));
+        let cat_id = doc.add(Object::Dict(cat));
+        doc.trailer.set("Root", Object::Ref(cat_id));
+        writer::write(&doc, "1.7")
     }
-    if opts.generate_alt_text {
-        None
-    } else {
-        Some(AltText {
-            text: String::new(),
-            decorative: true,
-            source: pagetree_core::ir::AltSource::Decorative,
-        })
+
+    #[test]
+    fn tags_content_image_as_figure_with_caption_alt_and_bbox() {
+        let content = b"BT /F1 18 Tf 72 720 Td (Quarterly Report) Tj ET \
+            q 240 0 0 140 72 520 cm /Im0 Do Q \
+            BT /F1 10 Tf 72 500 Td (Figure 1: Revenue by quarter) Tj ET";
+        let raw = minimal_pdf_with_image(content);
+        let out = fix(&raw, &Options::default()).expect("fix should succeed");
+        assert_eq!(out.stats.figures, 1);
+        assert_eq!(out.stats.alt_texts, 1);
+        let parsed = PdfDoc::load(&out.pdf).expect("reparse");
+        let tree = parsed.structure().unwrap().expect("structure tree");
+        let mut found_alt = None;
+        fn walk(n: &StructNode, out: &mut Option<String>) {
+            if n.role == Role::Figure {
+                *out = n.alt.clone();
+            }
+            for c in &n.children {
+                if let StructChild::Node(ch) = c {
+                    walk(ch, out);
+                }
+            }
+        }
+        walk(&tree.root, &mut found_alt);
+        assert_eq!(found_alt.as_deref(), Some("Figure 1: Revenue by quarter"));
     }
 }

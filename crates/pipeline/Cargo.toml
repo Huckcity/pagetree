@@ -15,4 +15,5 @@ pagetree-pdftext = { path = "../pdftext" }
 pagetree-layout = { path = "../layout" }
 pagetree-structgen = { path = "../structgen" }
 pagetree-forms = { path = "../forms" }
+pagetree-alttext = { path = "../alttext" }
 pagetree-verify = { path = "../verify" }
