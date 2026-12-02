@@ -13,9 +13,12 @@ seat price below the cheapest specialist incumbent.
 
 Buyers: accessibility coordinators and remediation teams in government, universities, courts,
 publishers, banks and remediation agencies — the same buyers already paying PDFix, Accessful,
-Allyant/CommonLook and axes4. Price: **Pro £199/seat/yr, Team £790 (5 seats), Site £2,490,
-API £0.01/page**. Free tier: the browser checker and `pagetree check` (single file), which is
-how the product gets found.
+Allyant/CommonLook and axes4. Free tier: the browser checker and `pagetree check` (single file),
+which is how the product gets found.
+
+Pricing rationale: PDFix Pro is €350/user/yr (≈£300) and gates batch to €1,000/user/yr;
+Accessful charges €2.00–2.50/page. Pagetree undercuts the specialist seat price and removes the
+per-page meter: **Pro £249/seat/yr, Team £890 (5 seats), Site £2,490, API £0.01/page**.
 
 Sourcing note: every price and volume below is from the URL printed beside it, read on
 2026-12-02. No price is estimated. Where a vendor does not publish a price, it says "quoted".
@@ -145,6 +148,38 @@ rendered page pixel-identical. An LLM wrapper cannot pass veraPDF on 3,161 atomi
 hold SSIM ≥ 0.999 across a 2,000-document corpus without a real PDF object model and layout
 engine. The moat is the judged engine plus the batch/CI surface, not a prompt.
 
+### 2.3 Automated and AI remediation rivals (the real competitors for batch/API)
+
+These are the tools a buyer compares with when they are processing a backlog, not editing one
+document. They are the rivals that matter for the batch and API tiers.
+
+| Product | Published price | Source | Where Pagetree beats it |
+|---|---|---|---|
+| **Adobe PDF Accessibility Auto-Tag API** (PDF Services) | **10 Document Transactions per page**; 500 free transactions/month (50 pages/month of auto-tag); 200-page cap; **no published dollar rate** — paid use needs a written agreement | https://developer.adobe.com/document-services/docs/overview/pdf-accessibility-auto-tag-api/dcserviceslicensing and https://developer.adobe.com/document-services/pricing/ | Flat published price per seat and per page; no transaction meter; local/CI and browser paths; output judged by veraPDF + strip-and-rebuild, not just "tagged". |
+| **Equidox** (incl. Equidox AI) | **Quoted**, custom per-volume; API delivery on the AI plan | https://equidox.co | Published self-serve price; headless CLI; no cloud upload required; judged output. |
+| **Continual Engine PREP** | **Quoted** SaaS (paid per subscription; no public rate) | https://www.continualengine.com (tool description: https://uit.stanford.edu/service/prep) | Self-serve, offline-capable, flat price; CI action; judged against the same validator the buyer can run. |
+| **AbleDocs** | **Quoted** (tools + remediation services; no public rate) | https://abledocs.com (unreachable from this host on 2026-12-02; listed in https://accessibilityondemand.ai/post/best-pdf-remediation-pricing-calculator-tools) | Software price, not a services quote; reproducible local runs. |
+| **Allyant hosted remediation** (CommonLook cloud) | **Quoted** | https://allyant.com | No per-document services contract; batch/API at a published rate. |
+
+**The three advantages to hold:** (1) **judged output** — every claim is reproducible with
+veraPDF and the strip-and-rebuild judge below, which none of these publish; (2) **headless** —
+one static binary for Linux/macOS/Windows, a CI action, a WASM checker, no GUI or cloud
+dependency; (3) **flat published price** — £249/seat/yr and £0.01/page for API, against a
+10-transactions-per-page meter with no public rate (Adobe) and four quote-only vendors.
+
+### 2.4 Demand drivers (context only — no compliance claim)
+
+- **European Accessibility Act** — Directive (EU) 2019/882, applicable from 28 June 2025,
+  covers e-commerce, banking, transport, e-books and public-sector services.
+  https://eur-lex.europa.eu/eli/dir/2019/882/oj
+- **ADA Title II web/mobile rule** — US DOJ final rule requiring WCAG 2.1 AA for public
+  entities; compliance dates 24 April 2026 (entities serving ≥50,000 people) and 26 April 2027.
+  https://www.ada.gov/resources/2024-03-08-web-rule/
+
+These explain why buyers have budget now. Pagetree makes **no legal-compliance claim**: it
+reports conformance to the published PDF/UA-1 and PDF/UA-2 standards and what the validator
+says; the legal determination stays with the buyer.
+
 ---
 
 ## 3. Judges (independent, scripted, local)
@@ -157,14 +192,17 @@ engine. The moat is the judged engine plus the batch/CI surface, not a prompt.
 | J4 | **Text fidelity and order**: poppler `pdftotext`, MuPDF `mutool draw -F txt` | Two independent extractors | same corpora | normalised text equality; order match on synthetic | ≥ 99.9% page text equality; ≥ 95% order match |
 | J5 | **Synthetic ground truth** — PDFs generated from HTML/Markdown/LaTeX whose source order and roles are known | The source document is the oracle; generator is ours but the truth is not | 1,200 generated documents | heading level / list / table cell / reading-order exact match | ≥ 85% exact structure by M2 |
 | J6 | **Structural integrity**: `qpdf --check`, `mutool clean`, `pdfcpu validate` | Three independent implementations | every output | accept rate, crash count | 100% accept, 0 crashes, fuzz 1 h/parser |
-| J7 | **End-to-end real corpus** | Held-out public-sector PDFs (OGL/CC), scored by J1+J3+J4 | 2,000 documents | % fully remediated and conformance-passing | ≥ 70% by M3; ≥ 85% by M4 |
+| J7 | **End-to-end real corpus** | Held-out public-sector PDFs (OGL/CC), scored by J1+J3+J4+J8 | 2,000 documents | % fully remediated, conformance-passing and structure-matching | ≥ 70% by M3; ≥ 85% by M4 |
+| J8 | **Strip-and-rebuild structure** | The publisher's own tags are the truth: take real, well-tagged public PDFs that already pass veraPDF UA-1, extract their structure tree and MCID reading order as ground truth, strip `/StructTreeRoot`/`/MarkInfo`/MCIDs, run Pagetree, compare | 500+ real tagged documents (veraPDF-corpus UA1 passes, PDF Association corpora, OGL/CC public-sector PDFs admitted only if the original passes veraPDF) | role F1 (H1–H6, L/LI, Table/TR/TH/TD, Figure), reading-order exact match, table header-association F1 | ≥ 80% exact structure at M1; ≥ 85% by M3; ≥ 90% table association by M4 |
 
 Notes:
 
 - PAC 2026 is Windows-only and has no CLI, so it is a **manual cross-check**, not a CI gate.
-  PDF/UA machine checking cannot prove semantic correctness; J5 exists precisely to judge
-  structure and reading order against a known source, and alt-text *quality* is therefore
-  **unjudged** — it will not be a paid claim beyond "present, non-decorative, rule-conformant".
+  PDF/UA machine checking cannot prove semantic correctness, so J5 and J8 carry that weight:
+  J5 judges structure and reading order against the generating source (synthetic), J8 judges it
+  against the publisher's own tags on real documents (independent of us). Alt-text *quality*
+  remains **unjudged** — it will not be a paid claim beyond "present, non-decorative,
+  rule-conformant".
 - veraPDF's licence permits benchmarking and CI use; it is invoked as a subprocess and never
   linked. Corpus is CC BY 4.0 (https://github.com/veraPDF/veraPDF-corpus).
 - No regulatory-compliance claim is made anywhere. The product claims conformance to the
@@ -218,14 +256,54 @@ Not chosen: TypeScript for the core (a 150k-line PDF/layout engine in Node is sl
 to keep memory-bounded); Python (packaging and WASM story weaker); Go (fine CLI, poor WASM
 ergonomics for this workload).
 
+### 5.1 Reuse decision: aspic's PDF object layer becomes `pdfobj`/`pdftext`
+
+Cloned `Huckcity/aspic` at `d22dd42` (2026-12-02) into this Stream's `repos/aspic` and read its
+object model, reader, writer, content parser and font stack.
+
+**Decision: vendor it.** `crates/pdfobj` and `crates/pdftext` start as a vendored subset of
+aspic, extended with the mutation APIs Pagetree needs. It is not a dependency on the aspic
+crate; it is a fork owned by this project.
+
+Why:
+
+- **It is already judged on the same oracle.** Aspic's README reports veraPDF 1.28 PDF/A
+  conformance over a real corpus and a poppler render-unchanged check — the same two judges
+  (J1/J3) that gate Pagetree. Rewriting a parser buys no product differentiation and costs days
+  of re-validating xref streams, object streams, encryption, repair and font/CMap handling.
+- **The shape is right.** `Document { objects: BTreeMap, trailer, catalog }` with `get_mut`,
+  `add`, `catalog_mut`, `pages`; `writer::write` over reachable objects;
+  `content::parse/serialize` over operators. Marked-content injection and structure-tree
+  authoring are additions, not a rewrite.
+- **It is ours to relicense.** Aspic is Huckcity/ALGD code (AGPL-3.0-only in public, with a
+  £490 commercial licence for third parties). The vendored subset is relicensed for Pagetree;
+  provenance goes in `NOTICE.md`. Third-party font data keeps its own terms.
+
+What is reused (≈11.2k engine lines + ≈17k lines of embedded font tables): `lexer`, `object`,
+`filters`, `crypt`, `document` (read/repair), `writer`, `content` (op parse/serialize),
+`fonts/*` (CMap, ToUnicode, TrueType/CFF/Type1, encodings), plus `xmp`, `icc`, `jpx`,
+`appearance` where useful.
+
+What is new: structure-tree authoring and MCID injection (`edit`), page segmentation and reading
+order (`layout`), structure synthesis (`structgen`), form repair (`forms`), the native rule
+engine and reports (`verify`), the strip-and-rebuild harness, CLI/CI, WASM checker, API and the
+whole app.
+
+Why not a crate dependency: aspic's public surface is `convert::{Options, Report, convert}` —
+conversion, not editing — and a version bump upstream would move the product's foundation. Why
+not rewrite: the parser is the least differentiated, most expensive 11k lines in the project.
+
+**70% check:** reused ≈11.2k engine lines against a ≥170k-line target = ≈6% of core. More than
+90% of Pagetree is new code.
+
 ---
 
 ## 6. Product shape (what the components are)
 
 | Component | What it does | Judge |
 |---|---|---|
-| `pdfobj` | PDF lexer/parser, xref/object streams, filters, incremental writer, encryption read | J6, J1 |
-| `pdfcontent` | content-stream interpreter, graphics/text state, fonts/CMaps/ToUnicode, images | J4, J3 |
+| `pdfobj` | PDF lexer/parser, xref/object streams, filters, incremental writer, encryption read; **vendored from aspic, extended with structure editing** | J6, J1 |
+| `pdfcontent` / `pdftext` | content-stream interpreter, graphics/text state, fonts/CMaps/ToUnicode, images; **vendored font stack from aspic, new extraction** | J4, J3 |
 | `layout` | page segmentation: blocks, columns, lines, reading order, tables, lists, figures | J5 |
 | `structgen` | structure-tree synthesis, MCID mapping, roles, artifacts, `/Alt`, `/Lang` | J1, J5 |
 | `forms` | AcroForm/widgets, labels, tab order, tooltips, required flags | J1 |
