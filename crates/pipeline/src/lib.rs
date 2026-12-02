@@ -223,9 +223,16 @@ pub fn fix(pdf: &[u8], opts: &Options) -> Result<FixOutput, Error> {
         edit::inject_marked_content(&mut doc, i, &specs, &run_lengths[i as usize])
             .map_err(|e| Error::Internal(e.to_string()))?;
     }
-    edit::build_structure_tree(&mut doc, &tree, &mcid_counts)
+    let part = match opts.profile {
+        Profile::Ua1 => 1,
+        Profile::Ua2 => 2,
+    };
+    edit::build_structure_tree_for_profile(&mut doc, &tree, &mcid_counts, part)
         .map_err(|e| Error::Internal(e.to_string()))?;
     edit::repair_document_ua1(&mut doc);
+    if part == 2 {
+        edit::set_pdfua2_namespaces(&mut doc);
+    }
     edit::set_marked(&mut doc);
     let lang = opts
         .language
@@ -240,10 +247,6 @@ pub fn fix(pdf: &[u8], opts: &Options) -> Result<FixOutput, Error> {
         .unwrap_or_else(|| "en".to_string());
     edit::set_lang(&mut doc, &lang);
     edit::set_display_doc_title(&mut doc);
-    let part = match opts.profile {
-        Profile::Ua1 => 1,
-        Profile::Ua2 => 2,
-    };
     let title = doc
         .trailer
         .get("Info")
