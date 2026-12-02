@@ -360,7 +360,7 @@ pub fn extract(doc: &Document, page_index: u32) -> Result<Vec<TextRun>, Error> {
     let mut run_open = false;
     let mut run_font: Vec<u8> = Vec::new();
     let mut run_size = 0.0f64;
-    let mut last_y = 0.0f64;
+    let mut run_baseline = 0.0f64;
     let mut last_end_x = 0.0f64;
     for op in &ops {
         match op.op.as_slice() {
@@ -453,7 +453,7 @@ pub fn extract(doc: &Document, page_index: u32) -> Result<Vec<TextRun>, Error> {
         let continues = run_open
             && font_name == run_font
             && (size - run_size).abs() <= 0.01
-            && (y - last_y).abs() <= 0.2 * size
+            && (y - run_baseline).abs() <= 0.2 * size
             && (x - last_end_x).abs() <= 0.25 * size;
         if continues && let Some(run) = runs.last_mut() {
             run.text.push_str(&text);
@@ -478,9 +478,9 @@ pub fn extract(doc: &Document, page_index: u32) -> Result<Vec<TextRun>, Error> {
             });
             run_font = font_name.clone();
             run_size = size;
+            run_baseline = y;
             run_open = true;
         }
-        last_y = y;
         last_end_x = x + advance * tm[0] / scale;
         // Advance along the text x-axis.
         tm[4] = last_end_x;
@@ -801,6 +801,45 @@ mod tests {
         assert!((runs[0].advance - 15.0).abs() < 1e-9, "{}", runs[0].advance);
         assert!((runs[0].bbox.x0 - 100.0).abs() < 1e-9);
         assert!((runs[0].bbox.x1 - 115.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn small_td_moves_do_not_break_a_run() {
+        let doc = doc_with_font(
+            fixed_width_font(),
+            b"BT /F1 10 Tf 100 700 Td (A) Tj 5 0 Td (B) Tj 5 0 Td (C) Tj ET",
+        );
+        let runs = extract(&doc, 0).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].text, "ABC");
+        assert_eq!(runs[0].source_count, 3);
+        assert!((runs[0].advance - 15.0).abs() < 1e-9, "{}", runs[0].advance);
+    }
+
+    #[test]
+    fn small_tm_moves_do_not_break_a_run() {
+        let doc = doc_with_font(
+            fixed_width_font(),
+            b"BT /F1 10 Tf 1 0 0 1 100 700 Tm (A) Tj 1 0 0 1 105 699.5 Tm (B) Tj 1 0 0 1 110 699 Tm (C) Tj ET",
+        );
+        let runs = extract(&doc, 0).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].text, "ABC");
+        assert_eq!(runs[0].source_count, 3);
+        assert!((runs[0].origin.y - 700.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_baseline_shift_beyond_tolerance_breaks_a_run() {
+        let doc = doc_with_font(
+            fixed_width_font(),
+            b"BT /F1 10 Tf 1 0 0 1 100 700 Tm (A) Tj 1 0 0 1 105 697 Tm (B) Tj ET",
+        );
+        let runs = extract(&doc, 0).unwrap();
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].text, "A");
+        assert_eq!(runs[1].text, "B");
+        assert_eq!(runs[1].source_count, 1);
     }
 
     #[test]
