@@ -1,0 +1,488 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import worker from '../src/index.js';
+import {
+  PREFIX,
+  PRODUCT,
+  importPrivateKey,
+  signLicence,
+  verifyLicence,
+  payloadFor,
+  maskEmail,
+} from '../src/licence.js';
+import {
+  isLiveKey,
+  assertKeyMode,
+  verifyStripeSignature,
+  signForTest,
+  unpaidReason,
+  getSession,
+} from '../src/stripe.js';
+
+function makeKV() {
+  const map = new Map();
+  return {
+    map,
+    async get(k) {
+      return map.has(k) ? map.get(k) : null;
+    },
+    async put(k, v) {
+      map.set(k, String(v));
+    },
+  };
+}
+
+async function generateKeyPair() {
+  const kp = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
+  const pub = Buffer.from(await crypto.subtle.exportKey('raw', kp.publicKey)).toString('base64url');
+  const priv = Buffer.from(await crypto.subtle.exportKey('pkcs8', kp.privateKey)).toString('base64');
+  return { pub, priv };
+}
+
+function makeEnv({ priv, pub, kv = makeKV(), emails = [], livemode = 'false', stripeKey = 'sk_test_1234567890' }) {
+  return {
+    LIVEMODE: livemode,
+    STRIPE_KEY: stripeKey,
+    STRIPE_API: 'https://sandbox.stripe.test',
+    STRIPE_WEBHOOK_SECRET: 'whsec_test_pagetree_secret',
+    LICENCE_SIGNING_KEY: priv,
+    LICENCE_PUBLIC_KEY: pub,
+    PAYMENT_LINKS: JSON.stringify({
+      plink_pro_1: 'pro',
+      plink_team_1: 'team',
+      plink_site_1: 'site',
+      plink_api_1: 'api',
+    }),
+    PAYMENT_LINK_URLS: JSON.stringify({
+      pro: 'https://buy.stripe.com/test_pro',
+      team: 'https://buy.stripe.com/test_team',
+      site: 'https://buy.stripe.com/test_site',
+      api: 'https://buy.stripe.com/test_api',
+    }),
+    LICENCES: kv,
+    EMAIL: {
+      async send(msg) {
+        emails.push(msg);
+      },
+    },
+    ASSETS: {
+      async fetch() {
+        return new Response('static ok', { status: 200 });
+      },
+    },
+  };
+}
+
+test('Ed25519 PGT1 sign, verify, determinism, tamper, wrong product, and revocation', async () => {
+  const { pub, priv } = await generateKeyPair();
+  const keyObj = await importPrivateKey(priv);
+  const payload = await payloadFor({
+    source: 'cs_test_a1B2c3D4e5F6g7H8',
+    email: 'Ada@Courts.Example.org',
+    iat: 1796256000,
+    kind: 'pro',
+  });
+  assert.equal(payload.p, PRODUCT);
+  assert.equal(maskEmail('Ada@Courts.Example.org'), 'A***@C***.org');
+
+  const k1 = await signLicence(payload, keyObj);
+  const k2 = await signLicence(payload, keyObj);
+  assert.equal(k1, k2, 'Ed25519 signatures must be deterministic');
+  assert.ok(k1.startsWith(`${PREFIX}.`));
+
+  const ok = await verifyLicence(`  "${k1}"\n`, pub);
+  assert.equal(ok.valid, true);
+  assert.equal(ok.payload.k, 'pro');
+  assert.equal(ok.payload.id, payload.id);
+
+  // Tamper payload
+  const parts = k1.split('.');
+  const fakePayload = Buffer.from(JSON.stringify({ ...payload, k: 'site' })).toString('base64url');
+  const tamperedPayload = await verifyLicence(`${parts[0]}.${fakePayload}.${parts[2]}`, pub);
+  assert.equal(tamperedPayload.valid, false);
+
+  // Tamper signature
+  const flippedChar = parts[2][0] === 'A' ? 'B' : 'A';
+  const tamperedSig = await verifyLicence(`${parts[0]}.${parts[1]}.${flippedChar}${parts[2].slice(1)}`, pub);
+  assert.equal(tamperedSig.valid, false);
+
+  // Wrong prefix
+  const badPrefix = await verifyLicence(`ASP1.${parts[1]}.${parts[2]}`, pub);
+  assert.equal(badPrefix.valid, false);
+
+  // Wrong product inside validly signed token
+  const wrongProdKey = await signLicence({ ...payload, p: 'other' }, keyObj);
+  const wrongProd = await verifyLicence(wrongProdKey, pub);
+  assert.equal(wrongProd.valid, false);
+
+  // Revocation list rejection
+  const revoked = await verifyLicence(k1, pub, [payload.id]);
+  assert.equal(revoked.valid, false);
+  assert.match(revoked.reason, /revoked/i);
+});
+
+test('Stripe HMAC signature verification passes valid headers and fails closed', async () => {
+  const whsec = 'whsec_test_secret_123';
+  const raw = JSON.stringify({ id: 'evt_1', type: 'checkout.session.completed' });
+  const now = 1796256000;
+  const sig = await signForTest(raw, whsec, now);
+
+  assert.equal(await verifyStripeSignature(raw, sig, whsec, now), true);
+  assert.equal(await verifyStripeSignature(raw, `t=${now},v1=deadbeef,${sig.split(',')[1]}`, whsec, now), true);
+  assert.equal(await verifyStripeSignature(raw + ' ', sig, whsec, now), false);
+  assert.equal(await verifyStripeSignature(raw, sig, whsec, now + 400), false);
+  assert.equal(await verifyStripeSignature(raw, '', whsec, now), false);
+  assert.equal(await verifyStripeSignature(raw, sig, '', now), false);
+});
+
+test('isLiveKey and assertKeyMode guard all four live prefixes unless LIVEMODE is true', async () => {
+  const liveKeys = [
+    'sk_live_abc123',
+    'rk_live_abc123',
+    'sk_org_live_abc123',
+    'sk_org_abc123',
+    'pk_live_abc123',
+  ];
+  const testKeys = [
+    'sk_test_abc123',
+    'rk_test_abc123',
+    'sk_org_test_abc123',
+    'pk_test_abc123',
+  ];
+
+  for (const k of liveKeys) {
+    assert.equal(isLiveKey(k), true, `expected live key: ${k}`);
+    assert.throws(() => assertKeyMode(k, { LIVEMODE: 'false' }), /live mode is disabled/i);
+    assert.doesNotThrow(() => assertKeyMode(k, { LIVEMODE: 'true' }));
+  }
+  for (const k of testKeys) {
+    assert.equal(isLiveKey(k), false, `expected non-live key: ${k}`);
+    assert.doesNotThrow(() => assertKeyMode(k, { LIVEMODE: 'false' }));
+  }
+
+  // getSession must block live key when LIVEMODE !== 'true' before calling fetch
+  let fetched = false;
+  await assert.rejects(
+    () =>
+      getSession(
+        'cs_live_1234567890abcdef',
+        { STRIPE_KEY: 'sk_live_secret', LIVEMODE: 'false' },
+        async () => {
+          fetched = true;
+          return new Response('{}', { status: 200 });
+        },
+      ),
+    /live mode is disabled/i,
+  );
+  assert.equal(fetched, false);
+});
+
+test('unpaidReason accepts both one-time payment and subscription sessions', () => {
+  const env = { PAYMENT_LINKS: JSON.stringify({ plink_pro: 'pro', plink_api: 'api' }) };
+  assert.equal(
+    unpaidReason({ payment_link: 'plink_pro', mode: 'payment', status: 'complete', payment_status: 'paid' }, env),
+    '',
+  );
+  assert.equal(
+    unpaidReason({ payment_link: 'plink_api', mode: 'subscription', status: 'complete', payment_status: 'paid' }, env),
+    '',
+  );
+  assert.notEqual(
+    unpaidReason({ payment_link: 'plink_pro', mode: 'payment', status: 'open', payment_status: 'unpaid' }, env),
+    '',
+  );
+  assert.notEqual(
+    unpaidReason({ payment_link: 'plink_other', mode: 'payment', status: 'complete', payment_status: 'paid' }, env),
+    '',
+  );
+});
+
+test('/claim issues valid PGT1 keys for one-time Pro and subscription API sessions', async () => {
+  const { pub, priv } = await generateKeyPair();
+  const env = makeEnv({ priv, pub });
+  const sessions = {
+    cs_test_proSession0001: {
+      id: 'cs_test_proSession0001',
+      payment_link: 'plink_pro_1',
+      mode: 'payment',
+      status: 'complete',
+      payment_status: 'paid',
+      created: 1796256000,
+      customer_details: { email: 'buyer@uni.ac.uk' },
+    },
+    cs_test_apiSession0002: {
+      id: 'cs_test_apiSession0002',
+      payment_link: 'plink_api_1',
+      mode: 'subscription',
+      status: 'complete',
+      payment_status: 'paid',
+      created: 1796256100,
+      customer_details: { email: 'ops@publisher.org' },
+    },
+    cs_test_unpaidSession3: {
+      id: 'cs_test_unpaidSession3',
+      payment_link: 'plink_pro_1',
+      mode: 'payment',
+      status: 'open',
+      payment_status: 'unpaid',
+      created: 1796256200,
+      customer_details: { email: 'wait@uni.ac.uk' },
+    },
+  };
+  const fakeFetch = async (url) => {
+    const sid = decodeURIComponent(url.split('/').pop());
+    if (!sessions[sid]) return new Response('not found', { status: 404 });
+    return Response.json(sessions[sid]);
+  };
+
+  // Missing session id -> 400
+  const rBad = await worker.fetch(new Request('https://pagetree.dev/claim'), env, {}, fakeFetch);
+  assert.equal(rBad.status, 400);
+
+  // Paid one-time Pro -> 200 with verifiable PGT1 key
+  const rPro = await worker.fetch(
+    new Request('https://pagetree.dev/claim?session_id=cs_test_proSession0001'),
+    env,
+    {},
+    fakeFetch,
+  );
+  assert.equal(rPro.status, 200);
+  const proHtml = await rPro.text();
+  const proKeyMatch = proHtml.match(/PGT1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/);
+  assert.ok(proKeyMatch, 'claim page should include a PGT1 key');
+  const verifiedPro = await verifyLicence(proKeyMatch[0], pub);
+  assert.equal(verifiedPro.valid, true);
+  assert.equal(verifiedPro.payload.k, 'pro');
+
+  // Paid subscription API -> 200 with verifiable PGT1 key
+  const rApi = await worker.fetch(
+    new Request('https://pagetree.dev/claim?session_id=cs_test_apiSession0002'),
+    env,
+    {},
+    fakeFetch,
+  );
+  assert.equal(rApi.status, 200);
+  const apiHtml = await rApi.text();
+  const apiKeyMatch = apiHtml.match(/PGT1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/);
+  assert.ok(apiKeyMatch);
+  const verifiedApi = await verifyLicence(apiKeyMatch[0], pub);
+  assert.equal(verifiedApi.valid, true);
+  assert.equal(verifiedApi.payload.k, 'api');
+
+  // Unpaid session -> 402
+  const rUnpaid = await worker.fetch(
+    new Request('https://pagetree.dev/claim?session_id=cs_test_unpaidSession3'),
+    env,
+    {},
+    fakeFetch,
+  );
+  assert.equal(rUnpaid.status, 402);
+});
+
+test('/api/stripe webhook issues once, emails buyer, and charge.refunded revokes licence', async () => {
+  const { pub, priv } = await generateKeyPair();
+  const kv = makeKV();
+  const emails = [];
+  const env = makeEnv({ priv, pub, kv, emails });
+
+  const sessionObj = {
+    id: 'cs_test_teamSession9999',
+    payment_link: 'plink_team_1',
+    mode: 'payment',
+    status: 'complete',
+    payment_status: 'paid',
+    payment_intent: 'pi_test_team_9999',
+    created: 1796256500,
+    customer_details: { email: 'lead@court.gov.uk' },
+  };
+  const fakeFetch = async () => Response.json(sessionObj);
+
+  // Bad signature -> 400
+  const badRes = await worker.fetch(
+    new Request('https://pagetree.dev/api/stripe', {
+      method: 'POST',
+      headers: { 'stripe-signature': 't=1,v1=invalid' },
+      body: JSON.stringify({ type: 'checkout.session.completed', livemode: false }),
+    }),
+    env,
+    {},
+    fakeFetch,
+  );
+  assert.equal(badRes.status, 400);
+
+  // Livemode mismatch -> ignored
+  const wrongModeBody = JSON.stringify({
+    type: 'checkout.session.completed',
+    livemode: true,
+    data: { object: sessionObj },
+  });
+  const wrongModeRes = await worker.fetch(
+    new Request('https://pagetree.dev/api/stripe', {
+      method: 'POST',
+      headers: { 'stripe-signature': await signForTest(wrongModeBody, env.STRIPE_WEBHOOK_SECRET) },
+      body: wrongModeBody,
+    }),
+    env,
+    {},
+    fakeFetch,
+  );
+  assert.equal(wrongModeRes.status, 200);
+  assert.equal(await wrongModeRes.text(), 'ignored: other mode');
+
+  // Valid checkout.session.completed -> issues & emails once
+  const okBody = JSON.stringify({
+    type: 'checkout.session.completed',
+    livemode: false,
+    data: { object: sessionObj },
+  });
+  const okSig = await signForTest(okBody, env.STRIPE_WEBHOOK_SECRET);
+  const res1 = await worker.fetch(
+    new Request('https://pagetree.dev/api/stripe', {
+      method: 'POST',
+      headers: { 'stripe-signature': okSig },
+      body: okBody,
+    }),
+    env,
+    {},
+    fakeFetch,
+  );
+  assert.equal(res1.status, 200);
+  const issuedText = await res1.text();
+  assert.match(issuedText, /^issued /);
+  const licenceId = issuedText.slice('issued '.length);
+  assert.equal(emails.length, 1);
+  assert.equal(emails[0].to, 'lead@court.gov.uk');
+
+  // Duplicate delivery must not send a second email
+  const res2 = await worker.fetch(
+    new Request('https://pagetree.dev/api/stripe', {
+      method: 'POST',
+      headers: { 'stripe-signature': okSig },
+      body: okBody,
+    }),
+    env,
+    {},
+    fakeFetch,
+  );
+  assert.equal(res2.status, 200);
+  assert.equal(emails.length, 1);
+
+  // charge.refunded revokes licence and publishes on /api/licence/revoked
+  const refundBody = JSON.stringify({
+    type: 'charge.refunded',
+    livemode: false,
+    data: { object: { refunded: true, payment_intent: 'pi_test_team_9999' } },
+  });
+  const refundRes = await worker.fetch(
+    new Request('https://pagetree.dev/api/stripe', {
+      method: 'POST',
+      headers: { 'stripe-signature': await signForTest(refundBody, env.STRIPE_WEBHOOK_SECRET) },
+      body: refundBody,
+    }),
+    env,
+    {},
+    fakeFetch,
+  );
+  assert.equal(refundRes.status, 200);
+  assert.equal(await refundRes.text(), `revoked ${licenceId}`);
+
+  const revListRes = await worker.fetch(new Request('https://pagetree.dev/api/licence/revoked'), env);
+  assert.equal(revListRes.status, 200);
+  const revJson = await revListRes.json();
+  assert.deepEqual(revJson.revoked, [licenceId]);
+});
+
+test('/lost resends purchased keys and enforces hourly rate limit', async () => {
+  const { pub, priv } = await generateKeyPair();
+  const kv = makeKV();
+  const emails = [];
+  const env = makeEnv({ priv, pub, kv, emails });
+
+  // Seed one purchase via webhook
+  const sessionObj = {
+    id: 'cs_test_siteSession7777',
+    payment_link: 'plink_site_1',
+    mode: 'payment',
+    status: 'complete',
+    payment_status: 'paid',
+    payment_intent: 'pi_test_site_7777',
+    created: 1796257000,
+    customer_details: { email: 'admin@university.edu' },
+  };
+  const body = JSON.stringify({ type: 'checkout.session.completed', livemode: false, data: { object: sessionObj } });
+  await worker.fetch(
+    new Request('https://pagetree.dev/api/stripe', {
+      method: 'POST',
+      headers: { 'stripe-signature': await signForTest(body, env.STRIPE_WEBHOOK_SECRET) },
+      body,
+    }),
+    env,
+    {},
+    async () => Response.json(sessionObj),
+  );
+  assert.equal(emails.length, 1);
+
+  // Invalid email -> 400
+  const fdBad = new FormData();
+  fdBad.set('email', 'not-an-email');
+  const rBad = await worker.fetch(
+    new Request('https://pagetree.dev/lost', { method: 'POST', body: fdBad, headers: { 'cf-connecting-ip': '203.0.113.5' } }),
+    env,
+  );
+  assert.equal(rBad.status, 400);
+
+  // First 3 requests for the same email succeed and send email
+  for (let i = 0; i < 3; i++) {
+    const fd = new FormData();
+    fd.set('email', 'admin@university.edu');
+    const r = await worker.fetch(
+      new Request('https://pagetree.dev/lost', { method: 'POST', body: fd, headers: { 'cf-connecting-ip': '203.0.113.5' } }),
+      env,
+    );
+    assert.equal(r.status, 200);
+  }
+  assert.equal(emails.length, 4);
+
+  // 4th request within the hour hits per-email rate limit -> 400
+  const fd4 = new FormData();
+  fd4.set('email', 'admin@university.edu');
+  const r4 = await worker.fetch(
+    new Request('https://pagetree.dev/lost', { method: 'POST', body: fd4, headers: { 'cf-connecting-ip': '203.0.113.5' } }),
+    env,
+  );
+  assert.equal(r4.status, 400);
+  assert.match(await r4.text(), /Too many requests/i);
+});
+
+test('Worker redirects /buy/*, /pricing, www host, and reports /api/health', async () => {
+  const { pub, priv } = await generateKeyPair();
+  const env = makeEnv({ priv, pub });
+
+  const wwwRes = await worker.fetch(new Request('https://www.pagetree.dev/docs/?a=1'), env);
+  assert.equal(wwwRes.status, 301);
+  assert.equal(wwwRes.headers.get('location'), 'https://pagetree.dev/docs/?a=1');
+
+  const pricingRes = await worker.fetch(new Request('https://pagetree.dev/pricing'), env);
+  assert.equal(pricingRes.status, 301);
+  assert.equal(pricingRes.headers.get('location'), 'https://pagetree.dev/#pricing');
+
+  for (const tier of ['pro', 'team', 'site', 'api']) {
+    const res = await worker.fetch(new Request(`https://pagetree.dev/buy/${tier}?ref=launch-01`), env);
+    assert.equal(res.status, 302);
+    assert.equal(res.headers.get('location'), `https://buy.stripe.com/test_${tier}?client_reference_id=launch-01`);
+  }
+
+  const unconfigured = await worker.fetch(
+    new Request('https://pagetree.dev/buy/pro'),
+    { ...env, PAYMENT_LINK_URLS: '{}' },
+  );
+  assert.equal(unconfigured.status, 503);
+
+  const healthRes = await worker.fetch(new Request('https://pagetree.dev/api/health'), env);
+  assert.equal(healthRes.status, 200);
+  const health = await healthRes.json();
+  assert.equal(health.stripe_key, true);
+  assert.equal(health.signing_key, true);
+  assert.equal(health.live, false);
+});

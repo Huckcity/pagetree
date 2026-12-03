@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Pagetree mark">
+  <rect x="6" y="4" width="52" height="56" rx="2" fill="#f5f3ec" stroke="#141b24" stroke-width="3.5"/>
+  <path d="M42 4v14h16" fill="none" stroke="#141b24" stroke-width="3"/>
+  <path d="M20 18v28M20 26h14M20 36h20M20 46h12" fill="none" stroke="#0d5c50" stroke-width="3.5" stroke-linecap="square"/>
+  <rect x="16" y="14" width="8" height="8" fill="#141b24"/>
+  <rect x="34" y="22" width="8" height="8" fill="#0d5c50"/>
+  <rect x="40" y="32" width="8" height="8" fill="#0d5c50"/>
+  <rect x="32" y="42" width="8" height="8" fill="#0d5c50"/>
+</svg>

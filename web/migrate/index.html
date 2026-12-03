@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Migrate from Acrobat Pro, PDFix, or CommonLook — Pagetree</title>
+<meta name="description" content="Factual comparison and command mappings for teams migrating PDF/UA checking and assisted remediation from Adobe Acrobat Pro, PDFix, and CommonLook to Pagetree.">
+<link rel="canonical" href="https://pagetree.dev/migrate/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<div class="wrap">
+<header class="top">
+  <a class="brand" href="/">
+    <svg viewBox="0 0 64 64" aria-hidden="true">
+      <rect x="6" y="4" width="52" height="56" rx="2" fill="#f5f3ec" stroke="#141b24" stroke-width="3.5"/>
+      <path d="M42 4v14h16" fill="none" stroke="#141b24" stroke-width="3"/>
+      <path d="M20 18v28M20 26h14M20 36h20M20 46h12" fill="none" stroke="#0d5c50" stroke-width="3.5" stroke-linecap="square"/>
+      <rect x="16" y="14" width="8" height="8" fill="#141b24"/>
+      <rect x="34" y="22" width="8" height="8" fill="#0d5c50"/>
+      <rect x="40" y="32" width="8" height="8" fill="#0d5c50"/>
+      <rect x="32" y="42" width="8" height="8" fill="#0d5c50"/>
+    </svg>
+    <span class="brand-name">Pagetree</span>
+    <span class="brand-tag">ISO 14289</span>
+  </a>
+  <nav class="primary" aria-label="Primary">
+    <a href="/#checker">Checker</a>
+    <a href="/#evidence">Evidence</a>
+    <a href="/docs/">Docs</a>
+    <a href="/reproduce/">Reproduce</a>
+    <a href="/migrate/" aria-current="page">Migrate</a>
+    <a href="/#pricing">Pricing</a>
+  </nav>
+</header>
+
+<main id="main">
+<section class="hero">
+  <div class="eyebrow">Migration Guide</div>
+  <h1>Moving from Adobe Acrobat Pro, PDFix, or CommonLook.</h1>
+  <p class="lede">Teams use Pagetree for deterministic command-line PDF/UA-1 and PDF/UA-2 validation, SARIF build-runner gates, and high-throughput assisted batch remediation on Linux, macOS, and Windows. Manual tag-tree editing tools remain useful alongside Pagetree when complex layouts require human semantic sign-off.</p>
+</section>
+
+<section>
+  <h2>Factual capability comparison</h2>
+  <div class="table-wrap">
+    <table class="data">
+      <thead>
+        <tr>
+          <th>Area</th>
+          <th>Pagetree</th>
+          <th>Adobe Acrobat Pro</th>
+          <th>PDFix SDK / Desktop</th>
+          <th>CommonLook PDF</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Primary runtime</td>
+          <td>Static Rust binary (Linux, macOS, Windows) + browser WASM</td>
+          <td>Desktop GUI (Windows, macOS) + cloud Auto-Tag service</td>
+          <td>Desktop GUI + native C++/CLI SDK</td>
+          <td>Windows Adobe Acrobat plugin</td>
+        </tr>
+        <tr>
+          <td>PDF/UA-1 &amp; PDF/UA-2 validation</td>
+          <td>100.0% agreement vs veraPDF 1.30.4 (297/297 UA-1, 138/138 UA-2)</td>
+          <td>Acrobat Accessibility Checker (subset of ISO 14289 rules)</td>
+          <td>Built-in validation ruleset</td>
+          <td>ISO 14289-1 validation inside Acrobat</td>
+        </tr>
+        <tr>
+          <td>Linux server batching &amp; SARIF 2.1.0</td>
+          <td>Native multi-core CLI (410 pages/s on 8 cores) + SARIF 2.1.0</td>
+          <td>Requires cloud service for Linux server automation</td>
+          <td>Supported on Linux via SDK licence</td>
+          <td>Windows desktop environment required</td>
+        </tr>
+        <tr>
+          <td>Interactive manual tag editor</td>
+          <td>Command-line assisted remediation; pair with a desktop tag editor for manual adjustments</td>
+          <td>Built-in Tags panel and Reading Order tool</td>
+          <td>Built-in desktop tag editor and templates</td>
+          <td>Dedicated guided manual remediation UI</td>
+        </tr>
+        <tr>
+          <td>Pricing model</td>
+          <td>Free AGPL checker; £249 Pro, £890 Team, £2,490 Site one-time; £99/mo Hosted Batch</td>
+          <td>Recurring per-seat subscription + metered cloud transactions</td>
+          <td>Annual per-user or per-server commercial subscription</td>
+          <td>Quoted annual commercial subscription</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section>
+  <h2>Task-by-task command mapping</h2>
+
+  <div class="grid-3">
+    <div class="panel">
+      <div class="panel-tag">From Adobe Acrobat Pro</div>
+      <h3>Replace manual Preflight + Autotag runs</h3>
+      <p>Acrobat's <em>Accessibility Full Check</em> and <em>Autotag Document</em> run interactively per file. In Pagetree, run automated validation and assisted tagging across whole folders:</p>
+      <pre class="code">pagetree batch-check ./drafts --json
+pagetree batch ./drafts -o ./tagged --rebuild</pre>
+    </div>
+
+    <div class="panel">
+      <div class="panel-tag">From PDFix CLI</div>
+      <h3>Map validation and auto-tag commands</h3>
+      <p>Replace <code>pdfix_app validate</code> and <code>pdfix_app auto-tag</code> invocations with Pagetree's single binary and strict exit codes:</p>
+      <pre class="code">pagetree check input.pdf --profile ua1 --json
+pagetree fix input.pdf -o output.pdf --rebuild
+pagetree fix input.pdf -o out-ua2.pdf --ua2 --rebuild</pre>
+    </div>
+
+    <div class="panel">
+      <div class="panel-tag">Alongside CommonLook</div>
+      <h3>Gate in Linux build runners, review edge cases</h3>
+      <p>Use Pagetree to catch ISO 14289-1 and ISO 14289-2 regressions automatically before publication and generate baseline tag trees; send flagged complex tables or multi-layer layouts to your specialist manual reviewer.</p>
+      <pre class="code">pagetree batch-check ./release-pdfs --sarif &gt; ua.sarif</pre>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer class="site-foot">
+  <div>Pagetree · ALGD LTD (Company No. NI744090), 121 Glencam Road, Omagh, Tyrone, BT79 7HB, United Kingdom</div>
+  <nav aria-label="Footer">
+    <a href="/">Checker</a>
+    <a href="/docs/">Docs</a>
+    <a href="/reproduce/">Reproduce</a>
+    <a href="/terms/">Terms</a>
+    <a href="/privacy/">Privacy</a>
+    <a href="/refunds/">Refunds</a>
+    <a href="mailto:support@pagetree.dev">support@pagetree.dev</a>
+  </nav>
+</footer>
+</div>
+</body>
+</html>

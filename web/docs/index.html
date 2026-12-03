@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Documentation — Pagetree CLI, GitHub Actions, and Hosted Batch</title>
+<meta name="description" content="Command-line reference for pagetree check, fix, batch, batch-check, SARIF 2.1.0, GitHub Actions integration, and zero-retention HTTP batch processing.">
+<link rel="canonical" href="https://pagetree.dev/docs/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<div class="wrap">
+<header class="top">
+  <a class="brand" href="/">
+    <svg viewBox="0 0 64 64" aria-hidden="true">
+      <rect x="6" y="4" width="52" height="56" rx="2" fill="#f5f3ec" stroke="#141b24" stroke-width="3.5"/>
+      <path d="M42 4v14h16" fill="none" stroke="#141b24" stroke-width="3"/>
+      <path d="M20 18v28M20 26h14M20 36h20M20 46h12" fill="none" stroke="#0d5c50" stroke-width="3.5" stroke-linecap="square"/>
+      <rect x="16" y="14" width="8" height="8" fill="#141b24"/>
+      <rect x="34" y="22" width="8" height="8" fill="#0d5c50"/>
+      <rect x="40" y="32" width="8" height="8" fill="#0d5c50"/>
+      <rect x="32" y="42" width="8" height="8" fill="#0d5c50"/>
+    </svg>
+    <span class="brand-name">Pagetree</span>
+    <span class="brand-tag">ISO 14289</span>
+  </a>
+  <nav class="primary" aria-label="Primary">
+    <a href="/#checker">Checker</a>
+    <a href="/#evidence">Evidence</a>
+    <a href="/docs/" aria-current="page">Docs</a>
+    <a href="/reproduce/">Reproduce</a>
+    <a href="/migrate/">Migrate</a>
+    <a href="/#pricing">Pricing</a>
+  </nav>
+</header>
+
+<main id="main">
+<section class="hero">
+  <div class="eyebrow">Reference Manual</div>
+  <h1>Command-line, GitHub Actions, and HTTP batch reference.</h1>
+  <p class="lede">Pagetree ships as a single native binary for Linux, macOS, and Windows with no external runtime dependencies. Every command accepts PDF/UA-1 by default and PDF/UA-2 via <code>--ua2</code> or <code>--profile ua2</code>.</p>
+</section>
+
+<section id="cli-ref">
+  <h2>Command-line subcommands</h2>
+
+  <div class="table-wrap">
+    <table class="data">
+      <thead>
+        <tr>
+          <th>Command</th>
+          <th>Purpose</th>
+          <th>Exit codes</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="mono">pagetree check &lt;in.pdf&gt;</td>
+          <td>Validate a single PDF against PDF/UA-1 or PDF/UA-2 and print rule findings.</td>
+          <td class="mono">0 pass · 1 fail · 2 error</td>
+        </tr>
+        <tr>
+          <td class="mono">pagetree fix &lt;in.pdf&gt; -o &lt;out.pdf&gt;</td>
+          <td>Run assisted remediation and write a structurally conformant output PDF.</td>
+          <td class="mono">0 ok · 2 error</td>
+        </tr>
+        <tr>
+          <td class="mono">pagetree batch &lt;in_dir&gt; -o &lt;out_dir&gt;</td>
+          <td>Remediate all PDFs recursively across multiple CPU cores while preserving relative paths.</td>
+          <td class="mono">0 ok · 1 partial error · 2 error</td>
+        </tr>
+        <tr>
+          <td class="mono">pagetree batch-check &lt;in_dir&gt;</td>
+          <td>Validate every PDF under a directory tree and emit summary, JSON, or SARIF 2.1.0 output.</td>
+          <td class="mono">0 all pass · 1 any fail · 2 error</td>
+        </tr>
+        <tr>
+          <td class="mono">pagetree licence &lt;key&gt;</td>
+          <td>Verify and store an offline Ed25519 <code>PGT1</code> commercial licence key locally.</td>
+          <td class="mono">0 valid · 1 invalid</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="table-wrap">
+    <table class="data">
+      <thead>
+        <tr>
+          <th>Flag</th>
+          <th>Applies to</th>
+          <th>Behaviour</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td class="mono">--ua2</td><td class="mono">check, fix, batch, batch-check</td><td>Validate or author against PDF/UA-2 (ISO 14289-2:2024, PDF 2.0).</td></tr>
+        <tr><td class="mono">--profile ua1|ua2</td><td class="mono">check, fix, batch, batch-check</td><td>Select explicit target profile (<code>ua1</code> default, or <code>ua2</code>).</td></tr>
+        <tr><td class="mono">--rebuild</td><td class="mono">fix, batch</td><td>Strip an existing broken structure tree and infer a fresh tag tree from page geometry.</td></tr>
+        <tr><td class="mono">--jobs N / -j N</td><td class="mono">batch, batch-check</td><td>Set worker thread count (defaults to available hardware concurrency).</td></tr>
+        <tr><td class="mono">--json</td><td class="mono">check, fix, batch, batch-check</td><td>Emit machine-readable JSON reports on standard output.</td></tr>
+        <tr><td class="mono">--sarif</td><td class="mono">check, batch-check</td><td>Emit SARIF 2.1.0 JSON for GitHub Code Scanning and audit archives.</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section id="github-actions">
+  <h2>GitHub Actions integration</h2>
+  <p class="sub">Gate published PDFs on every branch change and upload SARIF 2.1.0 findings directly to GitHub Code Scanning.</p>
+
+  <pre class="code">name: PDF/UA Conformance Check
+on: [push]
+
+jobs:
+  pdfua:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Pagetree PDF/UA-1 check
+        run: |
+          pagetree batch-check ./docs/pdfs --sarif &gt; pagetree.sarif
+      - name: Upload SARIF report
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: pagetree.sarif</pre>
+</section>
+
+<section id="hosted-http">
+  <h2>Hosted HTTP batch service</h2>
+  <p class="sub">The Hosted Batch tier (£99/month including 10,000 pages, plus £0.01 per additional page) processes uploaded PDFs in memory and discards both input and output bytes immediately after returning the response.</p>
+
+  <div class="grid-2">
+    <pre class="code"><span class="c"># Validate a PDF over HTTPS (returns JSON report)</span>
+curl -sS -X POST "https://pagetree.dev/batch/check?profile=ua1" \
+  -H "Authorization: Bearer $PAGETREE_TOKEN" \
+  -H "Content-Type: application/pdf" \
+  --data-binary @document.pdf
+
+<span class="c"># Assisted remediation over HTTPS (returns PDF bytes)</span>
+curl -sS -X POST "https://pagetree.dev/batch/fix?profile=ua1&amp;rebuild=1" \
+  -H "Authorization: Bearer $PAGETREE_TOKEN" \
+  -H "Content-Type: application/pdf" \
+  --data-binary @document.pdf \
+  -o document-ua1.pdf</pre>
+
+    <div class="panel">
+      <div class="panel-tag">Retention and security</div>
+      <h3>Zero document retention</h3>
+      <p>Documents submitted to the hosted HTTP batch service are processed in memory and deleted immediately when the HTTP response finishes. Pagetree logs only request counts, page counts, HTTP status codes, and billing identifiers needed for Stripe metered accounting.</p>
+      <p>Organisations requiring strictly air-gapped processing can run the identical binary locally under a Pro, Team, or Site licence.</p>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer class="site-foot">
+  <div>Pagetree · ALGD LTD (Company No. NI744090), 121 Glencam Road, Omagh, Tyrone, BT79 7HB, United Kingdom</div>
+  <nav aria-label="Footer">
+    <a href="/">Checker</a>
+    <a href="/reproduce/">Reproduce</a>
+    <a href="/migrate/">Migrate</a>
+    <a href="/terms/">Terms</a>
+    <a href="/privacy/">Privacy</a>
+    <a href="/refunds/">Refunds</a>
+    <a href="mailto:support@pagetree.dev">support@pagetree.dev</a>
+  </nav>
+</footer>
+</div>
+</body>
+</html>
