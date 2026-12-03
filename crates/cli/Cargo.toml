@@ -13,5 +13,6 @@ name = "pagetree"
 path = "src/main.rs"
 
 [dependencies]
+ed25519-dalek = "2"
 pagetree-core = { path = "../core" }
 pagetree-pipeline = { path = "../pipeline" }

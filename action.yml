@@ -1,0 +1,56 @@
+name: "Pagetree PDF/UA Check"
+description: "Validate PDFs against PDF/UA-1 (ISO 14289-1) or PDF/UA-2 (ISO 14289-2) and emit SARIF 2.1.0 for GitHub Code Scanning."
+author: "ALGD LTD"
+inputs:
+  path:
+    description: "Directory of PDF files to check recursively"
+    required: false
+    default: "."
+  profile:
+    description: "Target profile: ua1 or ua2"
+    required: false
+    default: "ua1"
+  sarif-output:
+    description: "Output path for the SARIF 2.1.0 report"
+    required: false
+    default: "pagetree.sarif"
+  jobs:
+    description: "Parallel worker threads"
+    required: false
+    default: "4"
+  version:
+    description: "Pagetree release tag (e.g. v0.1.0) or 'source' to build from checkout"
+    required: false
+    default: "v0.1.0"
+outputs:
+  sarif-path:
+    description: "Path to the written SARIF report"
+    value: ${{ steps.run.outputs.sarif }}
+runs:
+  using: "composite"
+  steps:
+    - name: Install pagetree
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [ "${{ inputs.version }}" = "source" ]; then
+          cargo build --release -p pagetree-cli
+          echo "$(pwd)/target/release" >> "$GITHUB_PATH"
+        else
+          url="https://github.com/Huckcity/pagetree/releases/download/${{ inputs.version }}/pagetree-linux-x86_64"
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL "$url" -o "$HOME/.local/bin/pagetree"
+          chmod +x "$HOME/.local/bin/pagetree"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+        fi
+    - name: Run PDF/UA batch check
+      id: run
+      shell: bash
+      run: |
+        set -euo pipefail
+        out="${{ inputs.sarif-output }}"
+        echo "sarif=$out" >> "$GITHUB_OUTPUT"
+        pagetree batch-check "${{ inputs.path }}" \
+          --profile "${{ inputs.profile }}" \
+          --jobs "${{ inputs.jobs }}" \
+          --sarif > "$out"

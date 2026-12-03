@@ -1,5 +1,6 @@
 /target
 /target-*
+/site/public
 /fuzz/target
 /fuzz/corpus
 /fuzz/artifacts

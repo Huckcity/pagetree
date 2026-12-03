@@ -1,4 +1,6 @@
-//! `pagetree check`, `pagetree fix`, `pagetree batch`, and `pagetree batch-check`.
+//! `pagetree check`, `pagetree fix`, `pagetree batch`, `pagetree batch-check`, and `pagetree licence`.
+
+mod licence;
 
 use pagetree_core::ir::{Options, Profile};
 use pagetree_core::report::{Severity, ValidationReport};
@@ -9,7 +11,7 @@ use std::time::Instant;
 
 fn usage() -> ! {
     eprintln!(
-        "pagetree {}\n\nusage:\n  pagetree check <in.pdf> [--ua2|--profile ua1|ua2] [--json|--sarif]\n  pagetree fix <in.pdf> -o <out.pdf> [--ua2|--profile ua1|ua2] [--json] [--rebuild]\n  pagetree batch <in_dir> -o <out_dir> [--ua2|--profile ua1|ua2] [--rebuild] [--jobs N] [--json]\n  pagetree batch-check <in_dir> [--ua2|--profile ua1|ua2] [--jobs N] [--json|--sarif]\n",
+        "pagetree {}\n\nusage:\n  pagetree check <in.pdf> [--ua2|--profile ua1|ua2] [--json|--sarif]\n  pagetree fix <in.pdf> -o <out.pdf> [--ua2|--profile ua1|ua2] [--json] [--rebuild]\n  pagetree batch <in_dir> -o <out_dir> [--ua2|--profile ua1|ua2] [--rebuild] [--jobs N] [--json]\n  pagetree batch-check <in_dir> [--ua2|--profile ua1|ua2] [--jobs N] [--json|--sarif]\n  pagetree licence verify <key> [--json]\n",
         env!("CARGO_PKG_VERSION")
     );
     std::process::exit(2)
@@ -386,6 +388,51 @@ fn main() -> ExitCode {
     if cmd == "version" || cmd == "--version" {
         println!("pagetree {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
+    }
+    if cmd == "licence" {
+        if args.get(1).map(String::as_str) != Some("verify") {
+            usage();
+        }
+        let mut key_arg: Option<String> = None;
+        let mut json = false;
+        for arg in &args[2..] {
+            if arg == "--json" {
+                json = true;
+            } else {
+                key_arg = Some(arg.clone());
+            }
+        }
+        let Some(key_str) = key_arg else { usage() };
+        return match licence::verify(&key_str) {
+            Ok(info) => {
+                if json {
+                    println!(
+                        "{{\"valid\":true,\"kind\":\"{}\",\"id\":\"{}\",\"email\":\"{}\",\"iat\":{}}}",
+                        json_escape(&info.kind),
+                        json_escape(&info.id),
+                        json_escape(&info.email_masked),
+                        info.iat
+                    );
+                } else {
+                    println!(
+                        "VALID Pagetree {} licence (id={}, issued={})",
+                        info.kind, info.id, info.iat
+                    );
+                }
+                ExitCode::SUCCESS
+            }
+            Err(reason) => {
+                if json {
+                    println!(
+                        "{{\"valid\":false,\"reason\":\"{}\"}}",
+                        json_escape(&reason)
+                    );
+                } else {
+                    eprintln!("INVALID licence: {reason}");
+                }
+                ExitCode::from(1)
+            }
+        };
     }
     let mut input = None;
     let mut output = None;

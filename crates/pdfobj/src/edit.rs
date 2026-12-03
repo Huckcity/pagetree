@@ -1325,7 +1325,7 @@ pub fn build_structure_tree(
                 .and_then(|o| o.as_i64())
                 .unwrap_or(0);
             let sub = ad.name("Subtype").unwrap_or(b"");
-            if flags & 2 != 0 || sub == b"PrinterMark" || sub == b"TrapNet" {
+            if flags & 2 != 0 || sub == b"PrinterMark" || sub == b"TrapNet" || sub == b"Popup" {
                 continue;
             }
             let role: &[u8] = match sub {
@@ -1696,6 +1696,76 @@ fn upgrade_outline_tree(
     }
 }
 
+fn is_pua_char(c: char) -> bool {
+    ('\u{E000}'..='\u{F8FF}').contains(&c)
+        || ('\u{F0000}'..='\u{FFFFD}').contains(&c)
+        || ('\u{100000}'..='\u{10FFFD}').contains(&c)
+}
+
+fn font_has_pua_tounicode(doc: &Document, font_obj: &Object) -> bool {
+    let Some(fd) = doc.resolve_dict(font_obj) else {
+        return false;
+    };
+    let Some(tu_stream) = fd.get("ToUnicode").and_then(|o| doc.resolve(o).as_stream()) else {
+        return false;
+    };
+    let Some(raw) = filters::decode_full(tu_stream) else {
+        return false;
+    };
+    let cmap = crate::fonts::cmap::CMap::parse(&raw);
+    cmap.bf.values().any(|s| s.chars().any(is_pua_char))
+}
+
+fn wrap_pua_form_xobjects_ua2(doc: &mut Document) {
+    let form_nums: Vec<ObjNum> = doc
+        .objects
+        .iter()
+        .filter_map(|(&num, obj)| {
+            let s = obj.as_stream()?;
+            (s.dict.name("Subtype") == Some(b"Form")).then_some(num)
+        })
+        .collect();
+    for num in form_nums {
+        let needs_wrap = {
+            let Some(Object::Stream(s)) = doc.get(num) else {
+                continue;
+            };
+            let Some(fonts) = s
+                .dict
+                .get("Resources")
+                .and_then(|o| doc.resolve_dict(o))
+                .and_then(|r| r.get("Font"))
+                .and_then(|o| doc.resolve_dict(o))
+            else {
+                continue;
+            };
+            fonts.iter().any(|(_, v)| font_has_pua_tounicode(doc, v))
+        };
+        if !needs_wrap {
+            continue;
+        }
+        let decoded = match doc.get(num) {
+            Some(Object::Stream(s)) => filters::decode_full(s),
+            _ => None,
+        };
+        if let Some(raw) = decoded {
+            if raw
+                .windows(b"/ActualText".len())
+                .any(|w| w == b"/ActualText")
+            {
+                continue;
+            }
+            let mut wrapped = Vec::with_capacity(raw.len() + 36);
+            wrapped.extend_from_slice(b"/Span << /ActualText ( ) >> BDC\n");
+            wrapped.extend_from_slice(&raw);
+            wrapped.extend_from_slice(b"\nEMC\n");
+            if let Some(Object::Stream(s)) = doc.get_mut(num) {
+                filters::set_stream_data(s, &wrapped, &[]);
+            }
+        }
+    }
+}
+
 /// Upgrade an existing document and its `/StructTreeRoot` for PDF/UA-2 (ISO 14289-2:2024):
 ///
 /// - Sets PDF version to `2.0` (`doc.version` and catalog `/Version /2.0`, clause 6.1).
@@ -1762,6 +1832,10 @@ pub fn set_pdfua2_namespaces(doc: &mut Document) {
     for obj in doc.objects.values_mut() {
         ensure_filespec_desc_in_obj(obj, 0);
     }
+
+    // Wrap Form XObjects that use fonts with Unicode PUA `/ToUnicode` mappings in a non-PUA
+    // `/Span << /ActualText ( ) >> BDC ... EMC` so ISO 14289-2 clause 8.4.3-1 is satisfied.
+    wrap_pua_form_xobjects_ua2(doc);
 
     // Remove forbidden `/XFA` from `/AcroForm` (ISO 14289-2 clause 8.10.1).
     if let Some(af_obj) = doc.catalog().get("AcroForm").cloned() {
