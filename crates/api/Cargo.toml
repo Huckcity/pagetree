@@ -1,0 +1,35 @@
+[package]
+name = "pagetree-api"
+description = "Pagetree hosted HTTP remediation and batch API"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lib]
+name = "pagetree_api"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pagetree-api"
+path = "src/main.rs"
+
+[dependencies]
+axum = "0.8"
+base64 = "0.22"
+hex = "0.4"
+pagetree-core = { path = "../core" }
+pagetree-pipeline = { path = "../pipeline" }
+pagetree-verify = { path = "../verify" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+tokio = { version = "1", features = ["full"] }
+tower-http = { version = "0.6", features = ["cors", "limit"] }
+
+[dev-dependencies]
+http-body-util = "0.1"
+pagetree-pdfobj = { path = "../pdfobj" }
+tower = { version = "0.5", features = ["util"] }
