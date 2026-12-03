@@ -18,8 +18,8 @@ Every number in this README comes from a fresh-clone run of `bench/scoreboard --
 | Text fidelity (J4) | **100.00%** (N=416) | ≥99.9% |
 | Structural integrity (J6: qpdf, pikepdf, Ghostscript) | **100.0%** (416/416) | 100% |
 | Synthetic source-truth structure F1 / exact (J5) | **100.0% / 100.0%** (N=20) | ≥85% |
-| Fixture structure role accuracy / exact (J8) | **88.8% / 78.9%** (N=19) | ≥80% |
-| Real publisher structure role accuracy (J8, assisted remediation) | **41.0%** strict UA-1 (N=152), **38.6%** real-tagged (N=376) | ≥80% |
+| Fixture structure role accuracy / exact (J8) | **90.1% / 78.9%** (N=19) | ≥80% |
+| Real publisher structure role accuracy (J8, assisted remediation) | **43.3%** strict UA-1 (N=152), **40.8%** real-tagged (N=376) | ≥80% |
 | Throughput & memory | **418 pages/s** (1 core, synthetic), **410 pages/s** (8 cores, 10,066 real pages in 24.6 s), **282 MB RSS** on a 2,000-page PDF | 20 p/s, <1.5 GB |
 | Browser WebAssembly checker (`crates/wasm`) | **381 KB gzipped** | ≤6 MB |
 
@@ -48,7 +48,7 @@ pagetree licence verify PGT1.<payload>.<signature>
 ## GitHub Action
 
 ```yaml
-- uses: Huckcity/pagetree@v0.1.0
+- uses: Huckcity/pagetree@v0.1.1
   with:
     path: ./pdfs
     profile: ua1

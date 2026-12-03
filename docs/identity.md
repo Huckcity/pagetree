@@ -87,7 +87,7 @@ Pagetree writes plain, complete sentences that name what the tool checks, what i
 ## Invariants for future edits
 
 - Keep every benchmark figure tied to the published `bench/scoreboard` output (`veraPDF 1.30.4`).
-- State both the 376/376 (100.0%) rebuilt UA-1 pass rate and the measured semantic role accuracy (38.6% across 376 real documents, 41.0% on 152 strict UA-1 documents, 88.8% on 19 conformance fixtures) openly on the page.
+- State both the 376/376 (100.0%) rebuilt UA-1 pass rate and the measured semantic role accuracy (40.8% across 376 real documents, 43.3% on 152 strict UA-1 documents, 90.1% on 19 conformance fixtures) openly on the page.
 - Never load external web fonts, analytics scripts, or third-party tracking assets.
 - Render all untrusted PDF filenames, validation messages, and licence text via DOM text nodes so cross-site scripting cannot occur.
 - Maintain responsive layout with zero horizontal overflow at 1280 px and 380 px.

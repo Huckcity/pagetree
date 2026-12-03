@@ -579,14 +579,14 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "pagetree-alttext"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pagetree-core",
 ]
 
 [[package]]
 name = "pagetree-api"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "axum",
  "base64",
@@ -606,7 +606,7 @@ dependencies = [
 
 [[package]]
 name = "pagetree-bench"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pagetree-core",
  "pagetree-pdfobj",
@@ -616,7 +616,7 @@ dependencies = [
 
 [[package]]
 name = "pagetree-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ed25519-dalek",
  "pagetree-core",
@@ -625,11 +625,11 @@ dependencies = [
 
 [[package]]
 name = "pagetree-core"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "pagetree-forms"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pagetree-core",
  "pagetree-pdfobj",
@@ -637,7 +637,7 @@ dependencies = [
 
 [[package]]
 name = "pagetree-layout"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pagetree-core",
  "pagetree-pdfobj",
@@ -647,7 +647,7 @@ dependencies = [
 
 [[package]]
 name = "pagetree-pdfobj"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aes",
  "brotli-decompressor",
@@ -659,7 +659,7 @@ dependencies = [
 
 [[package]]
 name = "pagetree-pdftext"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pagetree-core",
  "pagetree-pdfobj",
@@ -667,7 +667,7 @@ dependencies = [
 
 [[package]]
 name = "pagetree-pipeline"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pagetree-alttext",
  "pagetree-core",
@@ -681,14 +681,14 @@ dependencies = [
 
 [[package]]
 name = "pagetree-structgen"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pagetree-core",
 ]
 
 [[package]]
 name = "pagetree-verify"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pagetree-core",
  "pagetree-pdfobj",
@@ -696,7 +696,7 @@ dependencies = [
 
 [[package]]
 name = "pagetree-wasm"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pagetree-core",
  "pagetree-pdfobj",

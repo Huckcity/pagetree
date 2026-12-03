@@ -1,11 +1,11 @@
 # Status
 
-Updated: 2026-12-03. Resume point: **v0.1.0 released and live at https://pagetree.dev and
+Updated: 2026-12-03. Resume point: **v0.1.1 released and live at https://pagetree.dev and
 https://api.pagetree.dev (GitHub: https://github.com/Huckcity/pagetree).**
 
 ## Live deployment & IDs (no secrets)
 
-- **Repository**: https://github.com/Huckcity/pagetree (public, AGPL-3.0-only + commercial licence, tag `v0.1.0`).
+- **Repository**: https://github.com/Huckcity/pagetree (public, AGPL-3.0-only + commercial licence, tags `v0.1.0` and `v0.1.1`).
 - **Domain**: `pagetree.dev` (Cloudflare Registrar, zone `9c01aba6dcf47f457c008548d15ab6fc`, auto-renew on, WHOIS redaction on).
 - **Cloudflare Worker (`pagetree-site`)**: live at `https://pagetree.dev`, `https://www.pagetree.dev` (301 → apex), and `https://pagetree.algd.store`; KV namespace `pagetree-licences` (`e334d13cfe5f40f3bbbca15a4e428c54`); Email Routing `support@pagetree.dev` and `hello@pagetree.dev` → `adam@algd.store`.
 - **Email Sending**: onboarded 2026-12-03 on `pagetree.dev` (subdomain `a66eee7ef485483a9f8ffe614443899c`, return path `cf-bounce.pagetree.dev`) and on `mail.pagetree.dev` (subdomain `9b76776449ab467d8fdaf1e09d44c947`, return path `cf-bounce.mail.pagetree.dev`); DKIM selector `cf-bounce`, SPF `include:_spf.mx.cloudflare.net`, DMARC `v=DMARC1; p=none; rua=mailto:support@pagetree.dev` on both. Both report `status: ready` with no record errors. Key email is sent from `licence@mail.pagetree.dev`; `licence@pagetree.dev` stays allowed while the provider fault is open. `licence@pagetree.algd.store` was never onboarded (it could not send) and is not listed. Delivery is currently broken at the provider: `docs/EMAIL-DELIVERY.md`.
@@ -39,10 +39,10 @@ from the 1 h/target soak.
 | J1 no-harm preserved (tagged) | 376/376 = 100.0% | 100% | pass |
 | J8 rebuilt real docs pass veraPDF (UA-1) | 376/376 = 100.0% (err=0) | ≥95% | pass |
 | J8 rebuilt all docs pass veraPDF (UA-1) | 395/395 = 100.0% (err=0) | ≥95% | pass |
-| UA-2 remediation (`--ua2 --rebuild`) | 20/20 (100%) synth; 35/35 (100%) stratified 7-pub real — re-measured 2026-12-03 on the fixed build | ≥95% | pass |
-| J8 fixtures role accuracy / exact | 88.8% / 78.9% (N=19) | ≥80% | pass |
-| J8 strict UA-1 role accuracy / exact | 41.0% / 0.7% (N=152) | ≥80% | fail (M1 cut rule) |
-| J8 real-tagged role accuracy / exact | 38.6% / 0.5% (N=376) | ≥80% | fail (M1 cut rule) |
+| UA-2 remediation (`--ua2 --rebuild`) | 20/20 (100%) synth; 36/36 (100%) real (5 per publisher, seed 20261203, plus the link-heavy `0619c0d75772f7cd`), 0 checker errors on all 56, at `2271830` | ≥95% | pass |
+| J8 fixtures role accuracy / exact | 90.1% / 78.9% (N=19) | ≥80% | pass |
+| J8 strict UA-1 role accuracy / exact | 43.3% / 0.7% (N=152) | ≥80% | fail (M1 cut rule) |
+| J8 real-tagged role accuracy / exact | 40.8% / 0.5% (N=376) | ≥80% | fail (M1 cut rule) |
 | J5 source-truth role F1 / exact | 100.0% / 100.0% (N=20) | ≥85% (M2) | pass |
 | J7 end-to-end (remediated docs) | 20/20 = 100.0% | gate | pass |
 | Throughput & RSS | 418 p/s (1c synth), 410 p/s (8c 10,066 real pages), 282 MB RSS (2,000p) | 20 p/s, <1.5 GB | pass |
@@ -54,17 +54,17 @@ from the 1 h/target soak.
 
 | Publisher | N | Scored | Role acc | Coverage | Order tau | Exact | Rebuilt PASS | Rebuilt ERROR |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| ca-partner | 11 | 11 | 33.1% | 50.9% | 0.915 | 0/11 | 11/11 (100.0%) | 0 |
-| corporate-reports | 34 | 34 | 33.9% | 64.8% | 0.885 | 0/34 | 34/34 (100.0%) | 0 |
-| courts.ca.gov | 194 | 194 | 41.6% | 60.4% | 0.924 | 1/194 | 194/194 (100.0%) | 0 |
-| eu-publications | 35 | 35 | 44.6% | 69.5% | 0.933 | 1/35 | 35/35 (100.0%) | 0 |
-| uk-gov.uk | 35 | 35 | 42.3% | 69.5% | 0.939 | 0/35 | 35/35 (100.0%) | 0 |
-| universities | 32 | 32 | 40.8% | 60.9% | 0.652 | 0/32 | 32/32 (100.0%) | 0 |
-| us-federal | 35 | 35 | 16.5% | 44.2% | 0.893 | 0/35 | 35/35 (100.0%) | 0 |
+| ca-partner | 11 | 11 | 33.6% | 53.7% | 0.903 | 0/11 | 11/11 (100.0%) | 0 |
+| corporate-reports | 34 | 34 | 34.0% | 65.2% | 0.885 | 0/34 | 34/34 (100.0%) | 0 |
+| courts.ca.gov | 194 | 194 | 43.9% | 63.2% | 0.924 | 1/194 | 194/194 (100.0%) | 0 |
+| eu-publications | 35 | 35 | 45.1% | 72.8% | 0.934 | 1/35 | 35/35 (100.0%) | 0 |
+| uk-gov.uk | 35 | 35 | 45.6% | 75.2% | 0.956 | 0/35 | 35/35 (100.0%) | 0 |
+| universities | 32 | 32 | 39.7% | 61.2% | 0.652 | 0/32 | 32/32 (100.0%) | 0 |
+| us-federal | 35 | 35 | 24.6% | 55.5% | 0.905 | 0/35 | 35/35 (100.0%) | 0 |
 
 ## Post-v0.1.0 hardening (2026-12-03)
 
-Four defects found by the Charter §7 parser soak and by checking the live licence path.
+Defects found after v0.1.0 by the Charter §7 parser soak, by checking the live licence path, and by the J8 and UA-2 measurements. All of them ship in v0.1.1.
 
 1. **Content-stream parser crash (fuzz target `fuzz_content`)** — `crates/pdfobj/src/content.rs`
    computed an inline image's unfiltered length as `width * components * bpc / 8 * height` and
@@ -104,20 +104,33 @@ Four defects found by the Charter §7 parser soak and by checking the live licen
    (8.9.2.4.9). That document's rebuild now passes veraPDF, and its PDF/UA-2 rebuild passes
    Pagetree's UA-2 check with 0 errors.
 
-Open: licence email delivery. Every send is accepted and queued and none is delivered; eight attempts
-across three transports, both sending subdomains, DMARC `p=none` and email preview off did not change
-it, and a control from the estate's already-working `mail.batchmark.dev` queues the same way. The
-evidence, the ruled-out causes, a reproduction and the escalation text for Cloudflare are in
-`docs/EMAIL-DELIVERY.md`. No customer is affected (no licence has been sold yet) and a buyer's key is
-delivered on the post-payment `/claim` page. `/api/health` now reports `licences_issued`,
-`email_accepted` and `email_failed` so the gap is visible without reading logs.
+5. **Link text outside its `Link` element (`b67e1ce`)** — a rebuild wrapped each link annotation
+   in a page-level `Link` element holding only the OBJR, so a screen reader announced "link" with no
+   words and J8 never matched a publisher's Link leaf. Text runs now break at link annotation
+   boundaries (`/QuadPoints`, else `/Rect`) and carry the annotation; a rebuild nests a `Link`
+   element holding those runs and the OBJR inside the block where the text sits, and the
+   annotation's `/StructParent` points at it. J8 rose from 38.6% to 40.8% (real-tagged), 41.0% to
+   43.3% (strict UA-1) and 88.8% to 90.1% (fixtures), with 0 regressions.
+6. **Markup `/RC` and `/Contents` disagreeing under UA-2 (`2271830`)** — ISO 14289-2 8.9.2.3
+   requires them to be textually equivalent, and veraPDF compares `/Contents` with the joined text
+   nodes of the `/RC` XHTML. The repair filled an empty `/Contents` from `/Subj` beside an empty
+   `/RC`, so `real-tagged/a035be0eacca0373.pdf` failed UA-2 after a rebuild (on `main` too). Non-empty
+   rich text now becomes `/Contents`; empty or unreadable rich text is removed. The checker has the
+   same comparison as `ua2-annot-markup-rc`.
 
-## Next actions (post-v0.1.0 / M2-M4)
+Open: licence email delivery is delayed at the provider. Every send is accepted with the recipient
+under `queued`; the `mail.batchmark.dev` control sent at 18:31 UTC arrived at 21:18 UTC, and no
+Pagetree message had arrived by 21:55 UTC. The evidence, the ruled-out causes, a reproduction and
+the escalation text for Cloudflare are in `docs/EMAIL-DELIVERY.md`. No customer is affected (no
+licence has been sold yet) and a buyer's key is delivered on the post-payment `/claim` page.
+`/api/health` reports `licences_issued`, `email_accepted` and `email_failed`.
 
-1. Licence email: escalate the provider fault described in `docs/EMAIL-DELIVERY.md` (account, eight
-   message ids and the control test are in it) and watch `email_accepted` against `licences_issued` on
-   `/api/health`. A second transport needs a provider credential Adam has to supply — the estate's
-   SES keys belong to other products and Resend has no key in the secrets store.
+## Next actions (post-v0.1.1 / M2-M4)
+
+1. Licence email: check whether the queued Pagetree messages (ids in `docs/EMAIL-DELIVERY.md`)
+   arrive, and escalate the delay to Cloudflare with the text there. A second transport needs a
+   provider credential Adam has to supply — the estate's SES keys belong to other products and
+   Resend has no key in the secrets store.
 2. Replace eager ToUnicode materialisation with lazy ranges. Diagnosed 2026-12-03: the
    `fuzz_fonts_cmaps` slow units are `CMap::parse` materialising 38,991–50,669 `bf` entries —
    `HashMap<u32, String>::insert` dominates 23 of 35 gdb samples, while `TtFont`, `Cff` and `Type1`
@@ -125,14 +138,12 @@ delivered on the post-payment `/claim` page. `/api/health` now reports `licences
    `beginbfrange` string ranges as `(lo, hi, base)` and resolving them in a `unicode(code)` lookup
    removes both the `MAX_BF_ENTRIES` cap and the per-parse cost; about 12 call sites across
    `pdfobj`, `pdftext` and `verify` read `bf` today.
-3. J8: on this corpus at most 37.0% of expected leaves can be role-correct, because Span and Link
-   are 63.0% of the mass (see the error budget in `docs/SCOREBOARD.md`). The block-tagged levers
-   are letter and roman-numeral list markers (`Lbl` coverage 0.822), `Caption` detection (36
-   expected leaves, 0 correct), heading-tier compression (6 tiers emitted where publishers use
-   2–3), and placing a link annotation's text inside its `Link` element (2,289 expected leaves in
-   one document).
-4. M4 desktop structure editor (Tauri), and a v0.1.1 release carrying these fixes to the CLI
-   binaries, the WASM bundle and the API image (the API image is already deployed with them).
+3. J8: on this corpus at most 40.2% of expected leaves can be role-correct, because Span is 59.8%
+   of the mass and a layout rebuild never emits it (see the error budget in `docs/SCOREBOARD.md`).
+   The block-tagged levers are letter and roman-numeral list markers (`Lbl` coverage 0.822),
+   `Caption` detection (36 expected leaves, 0 correct) and heading-tier compression (6 tiers
+   emitted where publishers use 2–3).
+4. M4 desktop structure editor (Tauri).
 
 ## Open merges
 

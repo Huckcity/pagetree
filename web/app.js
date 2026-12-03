@@ -159,7 +159,7 @@ function buildSarif(fileName, report, version) {
       tool: {
         driver: {
           name: 'Pagetree',
-          version: version || '0.1.0',
+          version: version || '0.1.1',
           informationUri: 'https://pagetree.dev',
         },
       },
@@ -203,7 +203,7 @@ function renderReport(fileName, fileSize, res) {
   const iso = isoCodeFor(r.profile);
   const stampText = r.passed ? `✓ PASS · ${iso}` : `✕ FAIL · ${iso}`;
   titleWrap.appendChild(
-    makeEl('div', 'report-meta', `${formatSize(fileSize)} · ${r.profile} · ${res.elapsedMs} ms · Pagetree ${res.version || '0.1.0'}`),
+    makeEl('div', 'report-meta', `${formatSize(fileSize)} · ${r.profile} · ${res.elapsedMs} ms · Pagetree ${res.version || '0.1.1'}`),
   );
   head.appendChild(titleWrap);
   head.appendChild(makeEl('div', `stamp ${r.passed ? 'pass' : 'fail'}`, stampText));

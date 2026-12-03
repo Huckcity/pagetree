@@ -175,7 +175,7 @@
         <tr>
           <td class="mono">J8 · Semantic Roles</td>
           <td>Role accuracy against publisher tags</td>
-          <td class="num">88.8% / 41.0% / 38.6%</td>
+          <td class="num">90.1% / 43.3% / 40.8%</td>
           <td>Conformance fixtures (N=19) / strict UA-1 real (N=152) / all real-tagged (N=376)</td>
         </tr>
         <tr>
@@ -202,7 +202,7 @@
 
   <div class="callout warn">
     <h3>Assisted remediation and honest scope limits</h3>
-    <p>Automated remediation rebuilds valid PDF/UA-1 structure trees across all 376 real publisher documents (100.0% veraPDF pass rate with zero visual drift), while semantic role agreement against original publisher tags measures 41.0% on strict UA-1 real files (N=152) and 38.6% across all 376 real documents. Semantic remediation is assisted, and human review of complex headings, tables, figures, and reading order remains necessary.</p>
+    <p>Automated remediation rebuilds valid PDF/UA-1 structure trees across all 376 real publisher documents (100.0% veraPDF pass rate with zero visual drift), while semantic role agreement against original publisher tags measures 43.3% on strict UA-1 real files (N=152) and 40.8% across all 376 real documents. Semantic remediation is assisted, and human review of complex headings, tables, figures, and reading order remains necessary.</p>
     <p>Pagetree targets born-digital PDFs and does not perform OCR on image-only scans. Alt-text presence and decorative artifact handling are verified against ISO 14289 rules, while description accuracy requires human review. Pagetree reports ISO 14289 conformance findings and does not constitute legal advice.</p>
   </div>
 </section>
@@ -323,7 +323,7 @@ pagetree batch ./inbox -o ./remediated --rebuild --jobs 8</pre>
 
   <details class="faq-item">
     <summary>Does passing veraPDF mean a document needs zero human review?</summary>
-    <p>Passing veraPDF confirms machine-verifiable ISO 14289 rules. Semantic role agreement on real publisher documents currently measures 38.6% across all 376 documents and 41.0% on strict UA-1 documents, so human review of complex tables, heading hierarchy, reading order, and figure alt-text remains essential.</p>
+    <p>Passing veraPDF confirms machine-verifiable ISO 14289 rules. Semantic role agreement on real publisher documents currently measures 40.8% across all 376 documents and 43.3% on strict UA-1 documents, so human review of complex tables, heading hierarchy, reading order, and figure alt-text remains essential.</p>
   </details>
 
   <details class="faq-item">
