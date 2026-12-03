@@ -4,21 +4,22 @@ Owner rule: one agent per directory; that agent owns the directory, its tests an
 row. It does not edit `crates/core`, `bench/`, `docs/` (except its own row here) or another
 stream's directory.
 
-Last judged: from `bench/scoreboard --full` run from a fresh clone on 2026-12-02 (commit `e3b639b`,
-416 unique docs: 376 real-tagged incl. 152 strict UA-1, 20 fixtures, 20 synthetic; 297 checker files).
-The orchestrator fills these from a full scoreboard run, never from an agent's report.
+Last judged: from `bench/scoreboard --full` run from a fresh clone on 2026-12-03 (commit `ea2a62e`,
+416 unique docs: 376 real-tagged incl. 152 strict UA-1, 20 fixtures, 20 synthetic; 297 UA-1 and
+138 UA-2 checker files). The orchestrator fills these from a full scoreboard run, never from an
+agent's report.
 
 | Stream | Owns | Current work | Last judged |
 |---|---|---|---|
-| **WS0 orchestrator** | `crates/core`, `crates/pipeline`, `crates/bench-tools`, `bench/`, `docs/`, integration | Checkpoint 5 complete: reproducibility, full-set scoreboard, 5 new publishers, wave 2 merged & fresh-clone verified | J1 regress 0, VP errors 0, J3 1.000000, J4 100%, J6 100% (416/416) |
-| **WS1 pdfobj** | `crates/pdfobj` | Wave 2 merged (`5485891`, `e3b639b`): aspic font repair (7.21), annotations/widgets (7.18), OC (7.10), embedded files (7.11), Form XObject & OC BDC stack balance (7.1-2) | J6 100% (416/416), J8 rebuilt real veraPDF PASS 99.7% (375/376) |
-| **WS2 pdftext/layout** | `crates/pdftext`, `crates/layout` | Wave 2 merged (`6dfd198`): CTM/cm stack, TJ/coalesce spacing, `/Differences`, bold/italic, adaptive paragraphs/columns/tables/lists | J5 100%/100% (N=20), J8 real role acc 37.8% (N=376), strict 39.8% (N=152) |
-| **WS3 structgen** | `crates/structgen` | Wave 2 merged (`6dfd198`): doc-wide heading clustering & level clamp (7.4.2-1), equal-column table rows (7.2-43), wrapped lists | J8 rebuilt real veraPDF PASS 99.7% (375/376), fixtures 78.2% (N=19) |
+| **WS0 orchestrator** | `crates/core`, `crates/pipeline`, `crates/bench-tools`, `bench/`, `docs/`, `fuzz/`, integration | Checkpoint 6 complete: Wave 3 merged (`alttext`, `wasm`, batch/SARIF CLI, UA-2 verify+authoring, layout/CTM, 5 fuzz targets) and fresh-clone verified | J1 regress 0, VP errors 0, J3 1.000000, J4 100%, J6 100% (416/416); fuzz 2.34M runs, 0 crashes |
+| **WS1 pdfobj** | `crates/pdfobj` | Wave 3 merged (`11e3af0`, `ea2a62e`): CJK CFF FD offset recovery, PDF/UA-2 authoring & namespaces, Figure MCID + `/BBox` injection, raw `/Contents`/`/Alt` sync | J6 100% (416/416), J8 rebuilt real UA-1 PASS **100.0% (376/376)**; UA-2 synth 20/20, real-35 33/35 |
+| **WS2 pdftext/layout** | `crates/pdftext`, `crates/layout` | Wave 3 merged (`b2d2d66`): `page_crop_box`, `analyze_page` crop/bleed artifacting, real CTM `extract_images`, tight 2-col gutters & sidebar ordering, bold subheadings | J5 100%/100% (N=20), J8 strict 41.0% (N=152), real-tagged 38.6% (N=376), universities 40.8% |
+| **WS3 structgen** | `crates/structgen` | Wave 3 merged (`b2d2d66`): artifact-excluded page bounds, symmetric-indent `BlockQuote` | J8 fixtures **88.8% / 78.9% exact (N=19)**, rebuilt all UA-1 PASS **100.0% (395/395)** |
 | **WS4 forms** | `crates/forms` | Wave 2 landed (`e02707d`, `ebeab7d`): `FormEngine` + nearby-label `/TU` tooltip inference wired into `pipeline` | 0 form-clause failures on 376 rebuilt real docs |
-| **WS5 verify** | `crates/verify` | Wave 2 merged (`eaa7af0`, `3ed8186`): full PDF/UA-1 rule set (7.1, 7.2, 7.4.4, 7.10, 7.16, 7.18, 7.20, 7.21) | J1 checker agreement **100.0% (297/297; FP=0, FN=0)** |
-| **WS6 surfaces** | `crates/cli`, `crates/wasm`, `crates/api` | Wave 3: WASM checker, batch CLI, CI action, hosted API | — |
-| **WS7 alttext** | `crates/alttext` | Wave 3: figure/decorative classification, description rules | — |
-| **WS8 app** | `app/` | Wave 3/4: report UI, structure editor, batch dashboard, billing | — |
+| **WS5 verify** | `crates/verify` | Wave 3 merged (`582a0aa`, `48574e8`, `eeec42d`): full ISO 14289-1 & ISO 14289-2:2024 validators, wasm32 portability, deterministic `fuzz_stress` | J1 UA-1 **100.0% (297/297; FP=0, FN=0)**; J2 UA-2 **100.0% (138/138; FP=0, FN=0)** |
+| **WS6 surfaces** | `crates/cli`, `crates/wasm`, `crates/api` | Wave 3 landed (`4327dc2`, `48574e8`): CLI `batch`/`batch-check`/`--sarif`/`--profile ua1\|ua2`; `crates/wasm` browser checker; `crates/api` next | CLI 418 p/s (1c synth), 410 p/s (8c real 10k p); WASM **381 KB gzip** (≤6 MB), UA-1/2 parity |
+| **WS7 alttext** | `crates/alttext` | Wave 3 landed (`4327dc2`, `04beddf`): decorative/logo/background vs Figure classifier + adjacent caption `/Alt` wired into `pipeline` | 3 unit + 1 pipeline integration tests green; 376/376 rebuilt real docs pass veraPDF UA-1 |
+| **WS8 app** | `app/` | Wave 4: report UI, structure editor, batch dashboard, billing (after API & approval) | — |
 
 ## Wave plan
 
@@ -26,12 +27,14 @@ The orchestrator fills these from a full scoreboard run, never from an agent's r
   fetch; scoreboard; walking skeleton scored end to end. Ended at checkpoint 3.
 - **Wave 1:** WS1, WS2, WS3, WS5 — engines on the skeleton. Ended at checkpoint 4.
 - **Wave 2:** Reproducibility + full-set scoreboard + 5 new diverse publishers (376 real-tagged
-  total); WS5 (`verify` → 100% agreement), WS1/WS4 (`pdfobj` + `forms` → 7.21/7.18/7.10/7.11/7.1-2),
-  WS2/WS3 (`pdftext` + `layout` + `structgen` → 7.4.2-1, 7.2-43, CTM, layout accuracy). Ended at
-  checkpoint 5.
-- **Wave 3:** Close remaining J8 structure gaps (CropBox slugs, 2-column academic papers, bold
-  subheadings, CJK unembedded fallback), PDF/UA-2 (`J2`), `crates/alttext`, parser fuzzing, then
-  WS6 surfaces (WASM checker, CLI batch, CI action, product page, sandbox licensing).
+  total); WS5 (`verify` → 100% UA-1 agreement), WS1/WS4 (`pdfobj` + `forms`), WS2/WS3 (`pdftext`
+  + `layout` + `structgen`). Ended at checkpoint 5.
+- **Wave 3:** CJK CFF fix (376/376 = 100% rebuilt real UA-1), full ISO 14289-2 (`J2`) checker
+  (138/138 = 100%) and UA-2 authoring, J8 fixtures (88.8%) + crop-box/2-col/CTM images,
+  `crates/alttext`, `crates/cli` batch + SARIF 2.1.0, `crates/wasm` (381 KB gzip), and 5
+  `cargo-fuzz` parser targets (2.34M runs, 0 crashes). Ended at checkpoint 6.
+- **Wave 4 (next):** 1 h/parser fuzz soak, final 2 real UA-2 remediation fixes, `crates/api`,
+  Ed25519 licence + Stripe sandbox, GitHub Action, and `app/` web checker/UI.
 
 ## Machine budget
 
@@ -48,25 +51,25 @@ The orchestrator fills these from a full scoreboard run, never from an agent's r
 | 2026-12-02 | 2 | `TextRun.source_index`: MCID must follow content order, not reading order | pdftext, structgen, pdfobj |
 | 2026-12-02 | 3 | `TextRun.source_count`: one MCID per coalesced run, not per text op | pdftext, pdfobj, pipeline |
 
-## Wave 2 log (2026-12-02)
+## Wave 3 log (2026-12-02 – 2026-12-03)
 
-- Reproducibility & scoreboard (`476deb1`, `36cbe36`): committed `bench/install-tools.sh`,
-  `bench/fetch-manifests.py`, and `bench/manifests/real-{tagged,ua1}.jsonl`; fixed `verapdf()`
-  stdout-only parsing (eliminating false ERRORs from Java CMap warnings), `integrity.py` Latin-1
-  decoding, `fetch-corpus.sh` pipefail SIGPIPE and relative-path fixture naming; upgraded
-  `bench/scoreboard` for full-set runs, N on every row, dedicated veraPDF ERROR tracking, and
-  per-publisher J8.
-- Corpus diversity & `crates/forms` (`6580e56`, `e02707d`, `ea97b84`, `94da71a`): added 5 new
-  publishers (`uk-gov.uk` 35, `eu-publications` 35, `us-federal` 35, `universities` 32,
-  `corporate-reports` 34) with per-document licences (376 real-tagged, 152 strict UA-1); added
-  `crates/forms`; fixed `pagetree-bench` `compare` to O(N log N) and `truth` ParentTree null
-  indexing + `/Kids`/`MCR`/`/Pg`.
-- WS5 merged (`eaa7af0`, `3ed8186`): PDF/UA-1 checker reached **297/297 (100.0%, FP=0, FN=0)**
-  agreement with veraPDF on the full PDF/UA-1 corpus.
-- WS1/WS4 merged (`5485891`, `ebeab7d`, `e3b639b`): aspic font repair (7.21), Widget/Form/Link/
-  Annot tagging + `/Contents` + `/TU` + `/Tabs /S` (7.18), OCProperties (7.10), embedded files
-  (7.11), Form XObjects & balanced `/OC` marked-content wrapping (7.1-2).
-- WS2/WS3 merged (`6dfd198`): CTM/cm stack, `TJ`/coalesced spacing, `/Differences`, bold/italic,
-  adaptive layout, document-wide heading normalization (`7.4.2-1`), equal-column table rows
-  (`7.2-43`).
-- Checkpoint 5 full-set scoreboard run from a fresh clone: see `docs/SCOREBOARD.md`.
+- `8e318b3`: added J2 (PDF/UA-2) checker agreement row to `bench/scoreboard`.
+- `4327dc2`: added `crates/alttext` (`C5`) and upgraded `crates/cli` (`C9`: `batch`, `batch-check`,
+  `--sarif`, `--profile ua1|ua2`).
+- `11e3af0` / `73c7ff0` / `f91f610`: fixed CJK `CIDFontType0C` FDArray Private-DICT offset recovery
+  (`f192c74489cdf84b.pdf` now passes `verapdf -f ua1`), added PDF/UA-2 authoring and Figure MCID
+  support in `crates/pdfobj`, wired UA-2 profile in `crates/pipeline`.
+- `582a0aa` / `6efd605`: implemented full ISO 14289-2:2024 validator in `crates/verify` (**138/138
+  = 100.0%, FP=0, FN=0** on `PDF_UA-2`, holding **297/297 = 100.0%** on `PDF_UA-1`).
+- `48574e8`: added `crates/wasm` (`C10`, 381 KB gzipped) with wasm32 `Instant`/`SystemTime` guards
+  and native UA-1/UA-2 parity tests.
+- `eeec42d`: added 5 `cargo-fuzz` targets under `fuzz/` (`fuzz_lexer_xref`, `fuzz_content`,
+  `fuzz_fonts_cmaps`, `fuzz_xmp`, `fuzz_forms`) and `crates/verify/tests/fuzz_stress.rs`; 2.34M
+  libFuzzer runs, 0 crashes.
+- `b2d2d66` / `8c8e6bf`: `page_crop_box`, CTM `extract_images`, crop/bleed artifacting, tight
+  academic 2-column gutter/sidebar ordering, short-page median, bold subheadings, `BlockQuote`
+  detection (J8 fixtures **78.2% -> 88.8%**, universities **37.0% -> 40.8%**).
+- `04beddf` / `ea2a62e`: wired `alttext`, CTM images, and `page_crop_box` into `crates/pipeline`;
+  added PDF 2.0 `BlockQuote -> P` namespace mapping, PUA `/ActualText`, and raw `/Contents`/`/Alt`
+  byte sync (UA-2 synthetic 20/20, real-35 33/35).
+- Checkpoint 6 full-set scoreboard run from a fresh clone (`ea2a62e`): see `docs/SCOREBOARD.md`.

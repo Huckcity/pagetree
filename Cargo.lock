@@ -262,6 +262,7 @@ dependencies = [
 name = "pagetree-pipeline"
 version = "0.1.0"
 dependencies = [
+ "pagetree-alttext",
  "pagetree-core",
  "pagetree-forms",
  "pagetree-layout",
