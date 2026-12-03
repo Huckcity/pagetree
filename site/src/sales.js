@@ -84,6 +84,14 @@ async function remember(env, s, payload) {
   if (!ids.includes(payload.id)) ids.push(payload.id);
   await env.LICENCES.put(`b:${payload.h}`, JSON.stringify(ids));
   if (s.payment_intent) await env.LICENCES.put(`pi:${s.payment_intent}`, payload.id);
+  const sub = typeof s.subscription === 'string' ? s.subscription : s.subscription?.id;
+  if (sub) await env.LICENCES.put(`sub:${sub}`, payload.id);
+}
+
+async function revoke(env, id) {
+  const revoked = JSON.parse((await env.LICENCES.get('revoked')) || '[]');
+  if (!revoked.includes(id)) revoked.push(id);
+  await env.LICENCES.put('revoked', JSON.stringify(revoked));
 }
 
 const esc = (s) =>
@@ -180,9 +188,16 @@ export async function webhook(request, env, origin, fetchFn = fetch) {
   if (event.type === 'charge.refunded' && obj.refunded && obj.payment_intent && env.LICENCES) {
     const id = await env.LICENCES.get(`pi:${obj.payment_intent}`);
     if (!id) return { status: 200, body: 'ignored: no licence for that payment' };
-    const revoked = JSON.parse((await env.LICENCES.get('revoked')) || '[]');
-    if (!revoked.includes(id)) revoked.push(id);
-    await env.LICENCES.put('revoked', JSON.stringify(revoked));
+    await revoke(env, id);
+    return { status: 200, body: `revoked ${id}` };
+  }
+
+  // A Hosted Batch key stops working when its subscription ends (cancelled, or unpaid after
+  // Stripe's retries); the API reads the published revocation list.
+  if (event.type === 'customer.subscription.deleted' && obj.id && env.LICENCES) {
+    const id = await env.LICENCES.get(`sub:${obj.id}`);
+    if (!id) return { status: 200, body: 'ignored: no licence for that subscription' };
+    await revoke(env, id);
     return { status: 200, body: `revoked ${id}` };
   }
 

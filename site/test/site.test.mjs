@@ -456,6 +456,46 @@ test('/api/stripe webhook issues once, emails buyer, and charge.refunded revokes
   assert.deepEqual(revJson.revoked, [licenceId]);
 });
 
+test('customer.subscription.deleted revokes the Hosted Batch key', async () => {
+  const { pub, priv } = await generateKeyPair();
+  const kv = makeKV();
+  const emails = [];
+  const env = makeEnv({ priv, pub, kv, emails });
+  const sessionObj = {
+    id: 'cs_test_apiSession7777',
+    payment_link: 'plink_api_1',
+    mode: 'subscription',
+    status: 'complete',
+    payment_status: 'paid',
+    subscription: 'sub_test_7777',
+    created: 1796256600,
+    customer_details: { email: 'ops@council.gov.uk' },
+  };
+  const fakeFetch = async () => Response.json(sessionObj);
+  const post = async (event) => {
+    const body = JSON.stringify({ livemode: false, ...event });
+    return worker.fetch(
+      new Request('https://pagetree.dev/api/stripe', {
+        method: 'POST',
+        headers: { 'stripe-signature': await signForTest(body, env.STRIPE_WEBHOOK_SECRET) },
+        body,
+      }),
+      env,
+      {},
+      fakeFetch,
+    );
+  };
+  const issued = await (await post({ type: 'checkout.session.completed', data: { object: sessionObj } })).text();
+  assert.match(issued, /^issued /);
+  const licenceId = issued.slice('issued '.length);
+  const other = await post({ type: 'customer.subscription.deleted', data: { object: { id: 'sub_unknown' } } });
+  assert.equal(await other.text(), 'ignored: no licence for that subscription');
+  const ended = await post({ type: 'customer.subscription.deleted', data: { object: { id: 'sub_test_7777' } } });
+  assert.equal(await ended.text(), `revoked ${licenceId}`);
+  const list = await (await worker.fetch(new Request('https://pagetree.dev/api/licence/revoked'), env)).json();
+  assert.deepEqual(list.revoked, [licenceId]);
+});
+
 test('/lost resends purchased keys and enforces hourly rate limit', async () => {
   const { pub, priv } = await generateKeyPair();
   const kv = makeKV();

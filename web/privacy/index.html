@@ -47,7 +47,7 @@
   <div class="callout accent">
     <h3>Product addendum: local browser checking and zero-retention hosted processing</h3>
     <p><strong>Browser checker:</strong> Files inspected on <code>pagetree.dev</code> are processed locally inside your browser tab via WebAssembly. Document bytes are never transmitted to any server.</p>
-    <p><strong>Zero-retention hosted batch processing:</strong> PDFs submitted to Pagetree's hosted HTTP batch service are held in volatile memory only while the request executes and are discarded immediately when the response finishes. No submitted PDF content is written to persistent storage or backups. Only request timestamps, page counts, status codes, and Stripe billing identifiers are kept for metered billing.</p>
+    <p><strong>Zero-retention hosted batch processing:</strong> PDFs submitted to Pagetree's hosted HTTP batch service are held in volatile memory only while the request executes and are discarded immediately when the response finishes. No submitted PDF content is written to persistent storage or backups. The service writes no per-request logs. A batch job's summary (file names, page counts and finding counts, never document content) is held in memory for one hour so its status can be read back, then dropped.</p>
     <p><strong>Offline licence records:</strong> Commercial licence purchases are recorded in Cloudflare Workers KV using a one-way SHA-256 hash of the purchaser's email address, a masked email preview, the Stripe session identifier, and the issued licence identifier so buyers can recover lost keys via <code>/lost</code> without storing plaintext email addresses in KV.</p>
   </div>
 </section>

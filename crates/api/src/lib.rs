@@ -7,12 +7,14 @@
 pub mod auth;
 pub mod guard;
 pub mod jobs;
+pub mod licence_auth;
 pub mod ratelimit;
 pub mod routes;
 
 pub use auth::{ApiKeyStore, AuthenticatedTenant};
 pub use guard::{validate_stripe_env_from_process, validate_stripe_key_env};
 pub use jobs::{BatchFileSummary, BatchMode, JobRecord, JobStore, JobSummaryResponse};
+pub use licence_auth::LicenceAuth;
 pub use ratelimit::{RateLimitDecision, RateLimiter};
 pub use routes::{
     ApiConfig, AppState, BatchFileInput, BatchFileResponse, BatchRequest, BatchResponse,

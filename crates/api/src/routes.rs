@@ -4,6 +4,7 @@ use crate::auth::{ApiKeyStore, AuthenticatedTenant};
 use crate::jobs::{
     BatchFileSummary, BatchMode, JobRecord, JobStore, JobSummaryResponse, now_epoch_secs,
 };
+use crate::licence_auth::LicenceAuth;
 use crate::ratelimit::{RateLimitDecision, RateLimiter};
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Extension, Path, Query, Request, State};
@@ -62,6 +63,8 @@ pub struct AppState {
     pub keys: Arc<ApiKeyStore>,
     pub rate_limiter: Arc<RateLimiter>,
     pub jobs: Arc<JobStore>,
+    /// Hosted Batch licence keys accepted as Bearer tokens, when enabled.
+    pub licences: Option<LicenceAuth>,
 }
 
 impl AppState {
@@ -73,7 +76,14 @@ impl AppState {
             keys: Arc::new(keys),
             rate_limiter: Arc::new(rate_limiter),
             jobs: Arc::new(jobs),
+            licences: None,
         }
+    }
+
+    /// Also accept Hosted Batch `PGT1` licence keys as Bearer tokens.
+    pub fn with_licences(mut self, licences: LicenceAuth) -> Self {
+        self.licences = Some(licences);
+        self
     }
 }
 
@@ -286,7 +296,11 @@ async fn auth_and_rate_limit(
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok());
 
-    let Some(tenant) = state.keys.verify_auth_header(auth_header) else {
+    let tenant = state.keys.verify_auth_header(auth_header).or_else(|| {
+        let token = auth_header?.trim().strip_prefix("Bearer ")?.trim();
+        state.licences.as_ref()?.verify_token(token)
+    });
+    let Some(tenant) = tenant else {
         let mut resp = json_error(StatusCode::UNAUTHORIZED, "unauthorized");
         resp.headers_mut().insert(
             header::WWW_AUTHENTICATE,

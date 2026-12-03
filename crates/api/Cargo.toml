@@ -19,6 +19,7 @@ path = "src/main.rs"
 [dependencies]
 axum = "0.8"
 base64 = "0.22"
+ed25519-dalek = "2"
 hex = "0.4"
 pagetree-core = { path = "../core" }
 pagetree-pipeline = { path = "../pipeline" }
@@ -28,8 +29,10 @@ serde_json = "1"
 sha2 = "0.11"
 tokio = { version = "1", features = ["full"] }
 tower-http = { version = "0.6", features = ["cors", "limit"] }
+ureq = "3"
 
 [dev-dependencies]
+ed25519-dalek = "2"
 http-body-util = "0.1"
 pagetree-pdfobj = { path = "../pdfobj" }
 tower = { version = "0.5", features = ["util"] }

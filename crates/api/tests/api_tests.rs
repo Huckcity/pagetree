@@ -903,3 +903,45 @@ fn binary_refuses_to_start_with_live_stripe_key_unless_allow_live() {
         "stderr must never echo the live Stripe key"
     );
 }
+
+#[tokio::test]
+async fn hosted_batch_licence_key_authenticates_until_revoked() {
+    use ed25519_dalek::{Signer, SigningKey};
+    use pagetree_api::LicenceAuth;
+    let b64 = |d: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(d);
+    let sk = SigningKey::from_bytes(&[11u8; 32]);
+    let make = |kind: &str, id: &str| {
+        let payload = format!(
+            r#"{{"v":1,"p":"pagetree","k":"{kind}","id":"{id}","e":"a***@e***.com","iat":1790000000}}"#
+        );
+        let body = format!("PGT1.{}", b64(payload.as_bytes()));
+        format!("{body}.{}", b64(&sk.sign(body.as_bytes()).to_bytes()))
+    };
+    let licences = LicenceAuth::with_public_key(&b64(sk.verifying_key().as_bytes()));
+    let app = build_router(test_state(ApiConfig::default()).with_licences(licences.clone()));
+    let pdf = make_synthetic_pdf(1, "Licence Auth", false);
+    let call = |token: String| {
+        let app = app.clone();
+        let pdf = pdf.clone();
+        async move {
+            app.oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/v1/check?profile=ua1")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header(header::CONTENT_TYPE, "application/pdf")
+                    .body(Body::from(pdf))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .status()
+        }
+    };
+    assert_eq!(call(make("api", "sub1")).await, StatusCode::OK);
+    assert_eq!(call(make("pro", "pro1")).await, StatusCode::UNAUTHORIZED);
+    licences.set_revoked(["sub1".to_string()]);
+    assert_eq!(call(make("api", "sub1")).await, StatusCode::UNAUTHORIZED);
+    // Static tenant keys keep working alongside licence keys.
+    assert_eq!(call("secret_token_alpha".to_string()).await, StatusCode::OK);
+}

@@ -130,17 +130,17 @@ jobs:
 
 <section id="hosted-http">
   <h2>Hosted HTTP batch service</h2>
-  <p class="sub">The Hosted Batch tier (£99/month including 10,000 pages, plus £0.01 per additional page) processes uploaded PDFs in memory and discards both input and output bytes immediately after returning the response.</p>
+  <p class="sub">The Hosted Batch tier (£99/month including 10,000 pages, plus £0.01 per additional page) processes uploaded PDFs in memory and discards both input and output bytes immediately after returning the response. Authenticate with the Hosted Batch licence key shown after payment (and sent by email) as the Bearer token below; it stops working when the subscription ends.</p>
 
   <div class="grid-2">
     <pre class="code"><span class="c"># Validate a PDF over HTTPS (returns JSON report)</span>
-curl -sS -X POST "https://pagetree.dev/batch/check?profile=ua1" \
+curl -sS -X POST "https://api.pagetree.dev/v1/check?profile=ua1" \
   -H "Authorization: Bearer $PAGETREE_TOKEN" \
   -H "Content-Type: application/pdf" \
   --data-binary @document.pdf
 
 <span class="c"># Assisted remediation over HTTPS (returns PDF bytes)</span>
-curl -sS -X POST "https://pagetree.dev/batch/fix?profile=ua1&amp;rebuild=1" \
+curl -sS -X POST "https://api.pagetree.dev/v1/fix?profile=ua1&amp;rebuild=true" \
   -H "Authorization: Bearer $PAGETREE_TOKEN" \
   -H "Content-Type: application/pdf" \
   --data-binary @document.pdf \
@@ -149,7 +149,7 @@ curl -sS -X POST "https://pagetree.dev/batch/fix?profile=ua1&amp;rebuild=1" \
     <div class="panel">
       <div class="panel-tag">Retention and security</div>
       <h3>Zero document retention</h3>
-      <p>Documents submitted to the hosted HTTP batch service are processed in memory and deleted immediately when the HTTP response finishes. Pagetree logs only request counts, page counts, HTTP status codes, and billing identifiers needed for Stripe metered accounting.</p>
+      <p>Documents submitted to the hosted HTTP batch service are processed in memory and deleted immediately when the HTTP response finishes. The service writes no per-request logs. Batch jobs keep a summary (file names, page counts and finding counts, never document content) for one hour so <code>GET /v1/jobs/{id}</code> can answer, then drop it.</p>
       <p>Organisations requiring strictly air-gapped processing can run the identical binary locally under a Pro, Team, or Site licence.</p>
     </div>
   </div>

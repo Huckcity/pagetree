@@ -2,7 +2,7 @@
 
 use pagetree_api::{
     ApiConfig, ApiKeyStore, AppState, DEFAULT_JOB_TTL_SECS, DEFAULT_MAX_JOBS,
-    DEFAULT_MAX_UPLOAD_BYTES, DEFAULT_RATE_LIMIT_PER_MIN, build_router,
+    DEFAULT_MAX_UPLOAD_BYTES, DEFAULT_RATE_LIMIT_PER_MIN, LicenceAuth, build_router,
     validate_stripe_env_from_process,
 };
 use std::net::SocketAddr;
@@ -77,7 +77,16 @@ async fn main() -> ExitCode {
         configured_keys,
     );
 
-    let app = build_router(AppState::new(config, keys));
+    // Hosted Batch subscribers authenticate with the PGT1 key from their claim page.
+    let mut state = AppState::new(config, keys);
+    if std::env::var("PAGETREE_LICENCE_AUTH").map_or(true, |v| v != "off") {
+        let licences = LicenceAuth::production();
+        let url = std::env::var("PAGETREE_REVOKED_URL")
+            .unwrap_or_else(|_| pagetree_api::licence_auth::DEFAULT_REVOKED_URL.to_string());
+        licences.spawn_revocation_refresh(url, Duration::from_secs(300));
+        state = state.with_licences(licences);
+    }
+    let app = build_router(state);
     let listener = match tokio::net::TcpListener::bind(addr).await {
         Ok(l) => l,
         Err(e) => {
