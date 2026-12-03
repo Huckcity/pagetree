@@ -7,7 +7,7 @@ If you want to use Pagetree inside closed-source software, internal proprietary 
 - **Pro (£249, one-time):** commercial CLI and desktop batch remediation licence for 1 developer or workstation. Buy at https://pagetree.dev/buy/pro.
 - **Team (£890, one-time):** up to 10 seats plus CI/CD runner usage across v1.x. Buy at https://pagetree.dev/buy/team.
 - **Site (£2,490, one-time):** organisation-wide commercial licence and AGPL exemption for embedding Pagetree in one closed-source product or hosted service across v1.x. Buy at https://pagetree.dev/buy/site.
-- **Hosted API (£99/month + £0.01/page over 10,000 pages/month):** zero-retention batch API at https://api.pagetree.dev, billed monthly in advance through Stripe. Buy at https://pagetree.dev/buy/api.
+- **Hosted API (£99/month for up to 10,000 pages a month):** zero-retention batch API at https://api.pagetree.dev, billed monthly in advance through Stripe. Buy at https://pagetree.dev/buy/api.
 
 Refunds follow the published policy at https://pagetree.dev/refunds: full refund within 14 days of a charge; a refunded licence key is revoked.
 

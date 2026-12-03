@@ -230,11 +230,11 @@ dependencies = [
 
 [[package]]
 name = "pagetree-core"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "pagetree-forms"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pagetree-core",
  "pagetree-pdfobj",
@@ -253,7 +253,7 @@ dependencies = [
 
 [[package]]
 name = "pagetree-pdfobj"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aes",
  "brotli-decompressor",
@@ -265,7 +265,7 @@ dependencies = [
 
 [[package]]
 name = "pagetree-verify"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pagetree-core",
  "pagetree-pdfobj",
