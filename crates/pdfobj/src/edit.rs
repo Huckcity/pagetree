@@ -280,6 +280,84 @@ fn strip_form_xobjects_in_resources(
     }
 }
 
+/// Wrap the content of every Form XObject reachable from `resources` in `/Artifact BDC … EMC`
+/// when that form carries no marked content of its own. Returns the number of forms wrapped.
+///
+/// [`inject_marked_content_with_images`] strips structure tags out of the forms a page invokes so
+/// no tagged content ends up inside the page-level artifact that wraps the `Do`; that leaves the
+/// form's own text neither tagged nor marked, which ISO 14289-1 7.1 forbids and Pagetree's own
+/// checker reports. Marking the form as an artifact is behaviour-preserving — BDC/EMC do not
+/// render and the extracted text is unchanged — and assistive technology already skipped this
+/// content because it is not in the structure tree.
+fn artifact_mark_untagged_forms_in_resources(
+    doc: &mut Document,
+    resources: Option<&Dict>,
+    visited: &mut HashSet<ObjNum>,
+    depth: usize,
+) -> usize {
+    if depth > 40 {
+        return 0;
+    }
+    let Some(res) = resources else {
+        return 0;
+    };
+    let Some(xobjs) = res
+        .get("XObject")
+        .and_then(|o| doc.resolve_dict(o))
+        .cloned()
+    else {
+        return 0;
+    };
+    let mut wrapped = 0usize;
+    for (_, v) in xobjs.iter() {
+        let Some(r) = v.as_ref() else {
+            continue;
+        };
+        if !visited.insert(r) {
+            continue;
+        }
+        let (form_res, decoded) = match doc.get(r) {
+            Some(Object::Stream(s)) if s.dict.name("Subtype") == Some(b"Form") => (
+                s.dict
+                    .get("Resources")
+                    .and_then(|o| doc.resolve_dict(o))
+                    .cloned(),
+                filters::decode_full(s),
+            ),
+            _ => continue,
+        };
+        if let Some(raw) = decoded {
+            let ops = content::parse(&raw);
+            let has_marks = ops
+                .iter()
+                .any(|op| op.is("BDC") || op.is("BMC") || op.is("EMC"));
+            let has_items = ops
+                .iter()
+                .any(|op| is_text_op(op) || op.is("BI") || op.is("Do"));
+            if !has_marks && has_items {
+                let mut out = Vec::with_capacity(ops.len() + 2);
+                out.push(Op::new(
+                    "BDC",
+                    vec![
+                        Object::Name(b"Artifact".to_vec()),
+                        Object::Dict(Dict::new()),
+                    ],
+                ));
+                out.extend(ops);
+                out.push(Op::new("EMC", Vec::new()));
+                let bytes = content::serialize(&out);
+                if let Some(Object::Stream(s)) = doc.get_mut(r) {
+                    filters::set_stream_data(s, &bytes, &[]);
+                    wrapped += 1;
+                }
+            }
+        }
+        wrapped +=
+            artifact_mark_untagged_forms_in_resources(doc, form_res.as_ref(), visited, depth + 1);
+    }
+    wrapped
+}
+
 fn bdc_tag(op: &Op) -> Option<&[u8]> {
     if op.is("BDC") || op.is("BMC") {
         op.args.first().and_then(|o| o.as_name())
@@ -381,6 +459,10 @@ pub fn inject_marked_content_with_images(
     // wrapping `Do` in `/Artifact` cannot produce tagged content inside an artifact (7.1-2).
     let mut visited_xobjs = HashSet::new();
     strip_form_xobjects_in_resources(doc, page_res.as_ref(), &mut visited_xobjs, 0);
+    // A form that just lost its tags would otherwise hold content that is neither tagged nor
+    // marked as an artifact, which 7.1 forbids; mark those forms as artifacts.
+    let mut marked_xobjs = HashSet::new();
+    artifact_mark_untagged_forms_in_resources(doc, page_res.as_ref(), &mut marked_xobjs, 0);
     let text_ops = cleaned.iter().filter(|op| is_text_op(op)).count();
     let covered: u64 = run_lengths.iter().map(|&n| u64::from(n)).sum();
     if covered != text_ops as u64 {
@@ -1264,6 +1346,15 @@ pub fn build_structure_tree(
     tree: &StructureTree,
     page_mcid_counts: &[u32],
 ) -> Result<(), EditError> {
+    build_structure_tree_with_part(doc, tree, page_mcid_counts, 1)
+}
+
+fn build_structure_tree_with_part(
+    doc: &mut Document,
+    tree: &StructureTree,
+    page_mcid_counts: &[u32],
+    part: u8,
+) -> Result<(), EditError> {
     let pages = doc.pages();
     if pages.is_empty() {
         return Err(EditError::NoCatalog);
@@ -1325,7 +1416,14 @@ pub fn build_structure_tree(
                 .and_then(|o| o.as_i64())
                 .unwrap_or(0);
             let sub = ad.name("Subtype").unwrap_or(b"");
-            if flags & 2 != 0 || sub == b"PrinterMark" || sub == b"TrapNet" || sub == b"Popup" {
+            // ISO 14289-1 7.18.1 requires every annotation except Widget, PrinterMark and Link to
+            // be nested in an Annot tag, Popup included; ISO 14289-2 8.9.2.4.9 forbids Popup in the
+            // structure tree, so the profile decides.
+            if flags & 2 != 0
+                || sub == b"PrinterMark"
+                || sub == b"TrapNet"
+                || (sub == b"Popup" && part == 2)
+            {
                 continue;
             }
             let role: &[u8] = match sub {
@@ -1395,7 +1493,7 @@ pub fn build_structure_tree_for_profile(
     page_mcid_counts: &[u32],
     part: u8,
 ) -> Result<(), EditError> {
-    build_structure_tree(doc, tree, page_mcid_counts)?;
+    build_structure_tree_with_part(doc, tree, page_mcid_counts, part)?;
     if part == 2 {
         set_pdfua2_namespaces(doc);
     }

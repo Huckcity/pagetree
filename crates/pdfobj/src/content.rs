@@ -78,13 +78,16 @@ fn inline_dict_full(d: &Dict) -> Dict {
 }
 
 /// Bytes of an unfiltered inline image, if computable.
+///
+/// Every step is checked: a hostile `/Width`, `/Height` or `/BitsPerComponent` must not overflow
+/// (which panics under overflow checks and wraps into a bogus length in release).
 fn inline_len(d: &Dict) -> Option<usize> {
     let full = inline_dict_full(d);
     if full.has("Filter") {
         return None;
     }
-    let w = full.get("Width")?.as_i64()? as usize;
-    let h = full.get("Height")?.as_i64()? as usize;
+    let w = usize::try_from(full.get("Width")?.as_i64()?).ok()?;
+    let h = usize::try_from(full.get("Height")?.as_i64()?).ok()?;
     let mask = full
         .get("ImageMask")
         .and_then(|o| o.as_bool())
@@ -92,9 +95,12 @@ fn inline_len(d: &Dict) -> Option<usize> {
     let bpc = if mask {
         1
     } else {
-        full.get("BitsPerComponent")
-            .and_then(|o| o.as_i64())
-            .unwrap_or(8) as usize
+        usize::try_from(
+            full.get("BitsPerComponent")
+                .and_then(|o| o.as_i64())
+                .unwrap_or(8),
+        )
+        .ok()?
     };
     let comps = if mask {
         1
@@ -110,7 +116,8 @@ fn inline_len(d: &Dict) -> Option<usize> {
             _ => return None,
         }
     };
-    Some((w * comps * bpc).div_ceil(8) * h)
+    let row_bytes = w.checked_mul(comps)?.checked_mul(bpc)?.div_ceil(8);
+    row_bytes.checked_mul(h)
 }
 
 pub fn parse(data: &[u8]) -> Vec<Op> {
@@ -157,12 +164,13 @@ pub fn parse(data: &[u8]) -> Vec<Op> {
                     if pos < data.len() && is_white(data[pos]) {
                         pos += 1;
                     }
-                    let (img, end) = match inline_len(&d) {
-                        Some(n) if pos + n <= data.len() && ei_follows(data, pos + n) => {
-                            (data[pos..pos + n].to_vec(), skip_ei(data, pos + n))
-                        }
-                        _ => find_ei(data, pos),
-                    };
+                    let (img, end) =
+                        match inline_len(&d).and_then(|n| pos.checked_add(n).map(|end| (n, end))) {
+                            Some((_, end)) if end <= data.len() && ei_follows(data, end) => {
+                                (data[pos..end].to_vec(), skip_ei(data, end))
+                            }
+                            _ => find_ei(data, pos),
+                        };
                     ops.push(Op {
                         op: b"BI".to_vec(),
                         args: vec![Object::Dict(d), Object::String(img)],
@@ -355,5 +363,29 @@ mod tests {
         let bi = ops.iter().find(|o| o.is("BI")).unwrap();
         let (_, data) = bi.inline_image().unwrap();
         assert_eq!(data, b"\x00\xff");
+    }
+
+    #[test]
+    fn hostile_inline_image_dimensions_do_not_overflow() {
+        // Width/Height/BitsPerComponent chosen so the unfiltered length overflows usize or is
+        // negative: parsing must fall back to scanning for `EI` instead of overflowing (which
+        // panics under overflow checks) or slicing out of range.
+        for src in [
+            &b"BI /W 18446744073709551615 /H 1 /BPC 8 /CS /G ID abc EI Q"[..],
+            &b"BI /W 2 /H 18446744073709551615 /BPC 8 /CS /G ID abc EI Q"[..],
+            &b"BI /W -1 /H -1 /BPC -8 /CS /G ID abc EI Q"[..],
+            &b"BI /W 4294967296 /H 4294967296 /BPC 8 /CS /DeviceRGB ID abc EI Q"[..],
+            &b"BI /W 4 /H 4 /BPC 8 /CS /DeviceCMYK ID abc EI Q"[..],
+        ] {
+            let ops = parse(src);
+            let bi = ops.iter().find(|o| o.is("BI")).expect("inline image op");
+            let (_, data) = bi.inline_image().expect("inline image payload");
+            assert_eq!(data, b"abc", "src: {}", String::from_utf8_lossy(src));
+        }
+        // In-range dimensions still round-trip; out-of-range integers are clamped by the number
+        // parser, so only the last case is asserted here.
+        let src = b"BI /W 4 /H 4 /BPC 8 /CS /DeviceCMYK ID abc EI Q";
+        let ops = parse(src);
+        assert_eq!(parse(&serialize(&ops)), ops);
     }
 }

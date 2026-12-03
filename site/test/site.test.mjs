@@ -280,6 +280,69 @@ test('/claim issues valid PGT1 keys for one-time Pro and subscription API sessio
   assert.equal(rUnpaid.status, 402);
 });
 
+test('/api/stripe webhook still issues the licence when the key email fails, and a redelivery retries the send', async () => {
+  const { pub, priv } = await generateKeyPair();
+  const kv = makeKV();
+  const emails = [];
+  const env = makeEnv({ priv, pub, kv, emails });
+  let failNext = true;
+  env.EMAIL = {
+    async send(msg) {
+      if (failNext) {
+        failNext = false;
+        throw new Error('E_SENDER_NOT_VERIFIED');
+      }
+      emails.push(msg);
+    },
+  };
+
+  const sessionObj = {
+    id: 'cs_test_emailFail01',
+    payment_link: 'plink_pro_1',
+    mode: 'payment',
+    status: 'complete',
+    payment_status: 'paid',
+    payment_intent: 'pi_test_email_fail_1',
+    created: 1796256600,
+    customer_details: { email: 'clerk@court.gov.uk' },
+  };
+  const fakeFetch = async () => Response.json(sessionObj);
+  const body = JSON.stringify({
+    type: 'checkout.session.completed',
+    livemode: false,
+    data: { object: sessionObj },
+  });
+  const sig = await signForTest(body, env.STRIPE_WEBHOOK_SECRET);
+  const post = () =>
+    worker.fetch(
+      new Request('https://pagetree.dev/api/stripe', {
+        method: 'POST',
+        headers: { 'stripe-signature': sig },
+        body,
+      }),
+      env,
+      {},
+      fakeFetch,
+    );
+
+  const res1 = await post();
+  assert.equal(res1.status, 200, 'a failed key email must not fail the webhook');
+  const issued = await res1.text();
+  assert.match(issued, /^issued /);
+  const licenceId = issued.slice('issued '.length);
+  assert.equal(emails.length, 0);
+  assert.ok(await kv.get(`p:${licenceId}`), 'the licence must be stored even when the email fails');
+  assert.equal(await kv.get(`sent:${sessionObj.id}`), null, 'no send marker after a failed email');
+  assert.match(await kv.get(`email_failed:${sessionObj.id}`), /E_SENDER_NOT_VERIFIED/);
+
+  // Stripe redelivers (or an operator resends) and the binding now works: the key goes out.
+  const res2 = await post();
+  assert.equal(res2.status, 200);
+  assert.equal(emails.length, 1);
+  assert.equal(emails[0].to, 'clerk@court.gov.uk');
+  assert.equal(await kv.get(`sent:${sessionObj.id}`), '1');
+});
+
 test('/api/stripe webhook issues once, emails buyer, and charge.refunded revokes licence', async () => {
   const { pub, priv } = await generateKeyPair();
   const kv = makeKV();

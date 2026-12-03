@@ -8,6 +8,7 @@ https://api.pagetree.dev (GitHub: https://github.com/Huckcity/pagetree).**
 - **Repository**: https://github.com/Huckcity/pagetree (public, AGPL-3.0-only + commercial licence, tag `v0.1.0`).
 - **Domain**: `pagetree.dev` (Cloudflare Registrar, zone `9c01aba6dcf47f457c008548d15ab6fc`, auto-renew on, WHOIS redaction on).
 - **Cloudflare Worker (`pagetree-site`)**: live at `https://pagetree.dev`, `https://www.pagetree.dev` (301 → apex), and `https://pagetree.algd.store`; KV namespace `pagetree-licences` (`e334d13cfe5f40f3bbbca15a4e428c54`); Email Routing `support@pagetree.dev` and `hello@pagetree.dev` → `adam@algd.store`.
+- **Email Sending (`pagetree.dev`)**: onboarded 2026-12-03; sending subdomain `a66eee7ef485483a9f8ffe614443899c`, return path `cf-bounce.pagetree.dev`, DKIM selector `cf-bounce`, SPF `include:_spf.mx.cloudflare.net`, DMARC `v=DMARC1; p=reject;`. `cf email-sending subdomains dns status` reports `status: ready` with no record errors. `licence@pagetree.dev` is the only sender; `licence@pagetree.algd.store` was never onboarded to Email Sending (it could not send) and was removed from `allowed_sender_addresses`.
 - **Hosted Batch API (`pagetree-api`, Fly.io `iad`, 1 GB RAM)**: live at `https://api.pagetree.dev` (`https://pagetree-api.fly.dev`), Let's Encrypt TLS issued, zero-retention default (`retention: "none"`).
 - **Offline Ed25519 licence public key (`PGT1`)**: `PMH7KfwNVcx-f5tavAbzZ32DUq8sKzDn8POgMaAikK8` (private key stored in encrypted secrets store as `PAGETREE_LICENCE_SIGNING_KEY` and Cloudflare Worker secret `LICENCE_SIGNING_KEY`).
 - **Live Stripe objects (ALGD shared account `acct_1UKO7rISCz7PyaP9`, verified read-only `livemode: true`, `active: true`)**:
@@ -18,7 +19,12 @@ https://api.pagetree.dev (GitHub: https://github.com/Huckcity/pagetree).**
   - **Webhook endpoint**: `we_1UiO09ISCz7PyaP9fEGV7tCA` (`https://pagetree.dev/api/stripe`, `status: enabled`, `livemode: true`; secret in `PAGETREE_STRIPE_WEBHOOK_SECRET` and Worker secret `STRIPE_WEBHOOK_SECRET`).
 - **Sandbox billing E2E**: proven end to end on ALGD Tests sandbox (`acct_1UKdiKRCupACf0ZE`, `plink_1UiNtBRCupACf0ZEbjgGz9hK`) with card `4242…` in headless Playwright → `/claim` issued `PGT1` key → unlocked in browser WebCrypto → verified offline by Rust `pagetree licence verify`.
 
-## Measured numbers (fresh-clone full scoreboard `ea2a62e` + Wave 4 hardening)
+## Measured numbers (full scoreboard 2026-12-03 19:05, 416 documents, fixed build)
+
+The 19:05 run was produced on the working tree that carries the five fixes in the next section,
+before they were committed, so `bench/scoreboard` stamped `git HEAD` (`950c010`) in
+`docs/SCOREBOARD.md`. Every row below is from that run except the parser-fuzzing row, which is
+from the 1 h/target soak.
 
 | Judge | Result | Target | Verdict |
 |---|---|---|---|
@@ -42,7 +48,7 @@ https://api.pagetree.dev (GitHub: https://github.com/Huckcity/pagetree).**
 | Throughput & RSS | 418 p/s (1c synth), 410 p/s (8c 10,066 real pages), 282 MB RSS (2,000p) | 20 p/s, <1.5 GB | pass |
 | Hosted API (`crates/api`) | 12/12 tests (auth, isolation, 0-retention, 429, live-key guard), p95 9.94 ms/page | ≤2 s/page p95 | pass |
 | WASM browser checker (`crates/wasm`) | 384 KB gzipped, verified live on https://pagetree.dev/ | ≤6 MB gzip | pass |
-| Parser fuzzing (`fuzz/`) | 2,340,504 libFuzzer runs across 5 targets, 0 crashes (smoke pass) | ≥1 h/parser before M2 | in progress |
+| Parser fuzzing (`fuzz/`) | 1 h/target on seeded corpora (1,499–1,500 seeds each): `fuzz_lexer_xref` 193,665 runs, `fuzz_xmp` 2,522,381, `fuzz_fonts_cmaps` 56,268, `fuzz_forms` 48,722 — 0 crashes; `fuzz_content` 640,054 runs then 1 crash (fixed; the artifact re-runs in 4 ms). 7 slow units kept. Confirmation soak on the fixed build started 19:24 | ≥1 h/parser before M2 | in progress |
 
 ### J8 by publisher (N=376)
 
@@ -56,14 +62,68 @@ https://api.pagetree.dev (GitHub: https://github.com/Huckcity/pagetree).**
 | universities | 32 | 32 | 40.8% | 60.9% | 0.652 | 0/32 | 32/32 (100.0%) | 0 |
 | us-federal | 35 | 35 | 16.5% | 44.2% | 0.893 | 0/35 | 35/35 (100.0%) | 0 |
 
+## Post-v0.1.0 hardening (2026-12-03)
+
+Four defects found by the Charter §7 parser soak and by checking the live licence path.
+
+1. **Content-stream parser crash (fuzz target `fuzz_content`)** — `crates/pdfobj/src/content.rs`
+   computed an inline image's unfiltered length as `width * components * bpc / 8 * height` and
+   sliced at `pos + n`. A crafted `/Width`, `/Height` or `/BitsPerComponent` overflowed `usize`
+   (`attempt to add with overflow` at `content.rs:161`) under overflow checks and wrapped into a
+   bogus length in release. Both steps are now checked (`checked_add`, `checked_mul`,
+   `usize::try_from`) with a regression test over hostile dimensions; the crash artifact
+   `fuzz/artifacts/fuzz_content/crash-25943a78d428d82b0823e6198199156b2b976808` executes in 4 ms.
+2. **ToUnicode expansion bound (fuzz targets `fuzz_forms`, `fuzz_fonts_cmaps`)** — `CMap::parse`
+   materialised every `beginbfrange <lo> <hi> <dst>` entry, so a 24 KiB PDF expanded to ~1 GiB of
+   map entries and ~1 s of validation (17 s under ASan). `MAX_BF_ENTRIES = 1 << 17` bounds the
+   materialised map. No corpus document exceeds 65,537 entries in a single ToUnicode stream, so the
+   bound never binds on real files; a hostile map still costs ~0.4 s of validation in release. The
+   deployed API image answers the two hostile `fuzz_forms` slow units (24 KiB each) in 0.49 s and
+   0.68 s end to end with HTTP 200.
+3. **Rebuilt files failed Pagetree's own checker** — the rebuild strips structure tags from the
+   Form XObjects a page invokes (so no tagged content ends up inside the page-level artifact),
+   which left their text neither tagged nor marked as an artifact: 19 of 56 rebuilt documents
+   reported `ua-content-tagged` while veraPDF 1.30.4 accepted them. `edit.rs` now wraps those forms
+   in `/Artifact BDC … EMC`, which changes neither rendering nor extracted text. veraPDF does not
+   check Form XObject content for this rule, so on *source* files with untagged form content
+   Pagetree's checker is stricter than the reference validator; that is a checker property, not a
+   fixer bug.
+4. **Licence email path** — `pagetree.dev` was never onboarded to Cloudflare Email Sending, so every
+   key email would have failed, and a failing send returned 500 from the Stripe webhook (Stripe
+   retries, then disables the endpoint) even though the licence was already issued. The domain is
+   now onboarded, the webhook issues the licence and records `email_failed:<session>` instead of
+   failing, and a redelivery retries the send. Site tests 9/9 (`node --test test/site.test.mjs`);
+   deployed as Worker version `3464b252-b0ee-4c84-b09d-75debab76186`; `/api/health` reports
+   `mail: true`.
+5. **Popup annotations in rebuilt files (ISO 14289-1 7.18.1)** — the rebuild skipped `Popup`
+   annotations when it wrapped annotations in structure elements, so the rebuilt
+   `corporate-reports/31c6677632720b8f.pdf` failed veraPDF on one check ("an annotation, excluding
+   annotations of subtype Widget, PrinterMark or Link, shall be nested within an Annot tag") and
+   Pagetree's own checker reported `ua-annot-structure`. Popups are now wrapped in an `Annot`
+   element for PDF/UA-1 and still left out of the structure tree for PDF/UA-2, which forbids them
+   (8.9.2.4.9). That document's rebuild now passes veraPDF, and its PDF/UA-2 rebuild passes
+   Pagetree's UA-2 check with 0 errors.
+
+Open: Cloudflare accepted all four test sends (`queued`, message ids returned, no bounces, quota
+usage still 0) but nothing reached `adam@algd.store` in 40 minutes, and a control send from the
+estate's already-working `mail.batchmark.dev` queued the same way — the delay is upstream of
+Pagetree's configuration and needs a follow-up before the first real sale.
+
 ## Next actions (post-v0.1.0 / M2-M4)
 
-1. Run the Charter §7 1 h/parser `cargo-fuzz` soak across all 5 targets (`fuzz_lexer_xref`,
-   `fuzz_content`, `fuzz_fonts_cmaps`, `fuzz_xmp`, `fuzz_forms`).
-2. Add Cloudflare Email Sending DNS verification (`licence@pagetree.dev`) and monitor the first
-   real customer purchase / webhook delivery in Stripe events.
-3. Continue closing the J8 real-document semantic gap (41.0% strict / 38.6% real-tagged) and build
-   the M4 desktop structure editor (Tauri).
+1. Confirm the first licence email actually arrives (Cloudflare queued every send; see the open item
+   above) and monitor the first real purchase / webhook delivery in Stripe events.
+2. Diagnose the remaining slow units: `fuzz_fonts_cmaps` still spends ~7 s per input under ASan on
+   font-program parsing after the ToUnicode bound, and a hostile `fuzz_forms` input still costs
+   ~0.4 s of validation in release.
+3. J8: on this corpus at most 37.0% of expected leaves can be role-correct, because Span and Link
+   are 63.0% of the mass (see the error budget in `docs/SCOREBOARD.md`). The block-tagged levers
+   are letter and roman-numeral list markers (`Lbl` coverage 0.822), `Caption` detection (36
+   expected leaves, 0 correct), heading-tier compression (6 tiers emitted where publishers use
+   2–3), and placing a link annotation's text inside its `Link` element (2,289 expected leaves in
+   one document).
+4. M4 desktop structure editor (Tauri), and a v0.1.1 release carrying these fixes to the CLI
+   binaries, the WASM bundle and the API image (the API image is already deployed with them).
 
 ## Open merges
 

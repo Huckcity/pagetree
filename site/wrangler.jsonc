@@ -16,11 +16,14 @@
     { "pattern": "pagetree.algd.store", "custom_domain": true }
   ],
   "observability": { "enabled": true },
-  // Key emails go from licence@pagetree.dev (Cloudflare Email Sending); licence@pagetree.algd.store is the fallback sender.
+  // Key emails go from licence@pagetree.dev, the only sender onboarded to Cloudflare Email Sending
+  // (sending subdomain a66eee7ef485483a9f8ffe614443899c, return path cf-bounce.pagetree.dev,
+  // DKIM selector cf-bounce, DMARC p=reject). licence@pagetree.algd.store was never onboarded and
+  // could not send, so it is not listed.
   "send_email": [
     {
       "name": "EMAIL",
-      "allowed_sender_addresses": ["licence@pagetree.dev", "licence@pagetree.algd.store"]
+      "allowed_sender_addresses": ["licence@pagetree.dev"]
     }
   ],
   "kv_namespaces": [

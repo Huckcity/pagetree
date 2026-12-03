@@ -15,6 +15,12 @@ pub struct CMap {
     pub identity: bool,
 }
 
+/// Upper bound on materialised ToUnicode entries. A 2-byte codespace has 65,536 codes and the
+/// headroom covers 3-byte codespaces, while keeping a hostile CMap from turning a few kilobytes
+/// of `beginbfrange` lines into hundreds of millions of map entries (a 24 KiB PDF was measured
+/// expanding to ~1 GiB and 1 s of validation before this bound).
+const MAX_BF_ENTRIES: usize = 1 << 17;
+
 fn be(b: &[u8]) -> u32 {
     b.iter().take(4).fold(0u32, |a, &x| (a << 8) | x as u32)
 }
@@ -165,7 +171,9 @@ impl CMap {
                             }
                             _ => continue,
                         };
-                        self.bf.insert(be(&lo), txt);
+                        if self.bf.len() < MAX_BF_ENTRIES {
+                            self.bf.insert(be(&lo), txt);
+                        }
                     }
                 }
             }
@@ -191,6 +199,9 @@ impl CMap {
                                     })
                                     .collect();
                                 for code in lo..=hi {
+                                    if self.bf.len() >= MAX_BF_ENTRIES {
+                                        break;
+                                    }
                                     self.bf.insert(code, String::from_utf16_lossy(&base));
                                     if let Some(l) = base.last_mut() {
                                         *l = l.wrapping_add(1);
@@ -203,10 +214,12 @@ impl CMap {
                             let mut j = i + 3;
                             let mut code = lo;
                             while j < items.len() && items[j] != Token::ArrayEnd {
-                                if let Token::String(d) = &items[j] {
+                                if let Token::String(d) = &items[j]
+                                    && self.bf.len() < MAX_BF_ENTRIES
+                                {
                                     self.bf.insert(code, utf16be(d));
                                 }
-                                code += 1;
+                                code = code.wrapping_add(1);
                                 j += 1;
                             }
                             i = j + 1;

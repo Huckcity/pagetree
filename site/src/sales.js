@@ -124,8 +124,17 @@ export async function webhook(request, env, origin, fetchFn = fetch) {
     const key = await keyFor(payload, env);
     await remember(env, s, payload);
     if (email && env.LICENCES && !(await env.LICENCES.get(`sent:${s.id}`))) {
-      if (await sendKeys(env, email, [{ key, payload }], origin)) {
-        await env.LICENCES.put(`sent:${s.id}`, '1');
+      // The licence is already issued and stored, so a failed key email must never fail the
+      // webhook: Stripe would retry for days and then disable the endpoint. Leave sent:<session>
+      // unset so a redelivered webhook tries the send again, and record why it failed.
+      try {
+        if (await sendKeys(env, email, [{ key, payload }], origin)) {
+          await env.LICENCES.put(`sent:${s.id}`, '1');
+        }
+      } catch (err) {
+        const reason = String(err?.message || err).slice(0, 200);
+        console.error(`licence email failed for ${s.id}: ${reason}`);
+        await env.LICENCES.put(`email_failed:${s.id}`, reason);
       }
     }
     return { status: 200, body: `issued ${payload.id}` };
