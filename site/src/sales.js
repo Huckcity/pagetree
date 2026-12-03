@@ -10,8 +10,41 @@
 import { importPrivateKey, payloadFor, signLicence, emailHash, PRODUCT } from './licence.js';
 import { secret, getSession, unpaidReason, buyerEmail, verifyStripeSignature, kindOf } from './stripe.js';
 
-const FROM = { email: 'licence@pagetree.dev', name: 'Pagetree' };
+// Key email is sent from a subdomain, never the root: it isolates the sending reputation from the
+// apex (which also carries Email Routing) and leaves the apex MX untouched.
+const FROM = { email: 'licence@mail.pagetree.dev', name: 'Pagetree' };
 const REPLY_TO = 'support@pagetree.dev';
+
+/**
+ * Increment a small integer counter in KV. Never throws: these counters exist so an operator can see
+ * at a glance how many licence emails the mail provider accepted, and observability must never break
+ * issuance.
+ */
+async function bump(env, key) {
+  if (!env.LICENCES) return;
+  try {
+    const n = Number((await env.LICENCES.get(key)) || 0);
+    await env.LICENCES.put(key, String(n + 1));
+  } catch {
+    // ignore: counters are best effort
+  }
+}
+
+/**
+ * Licence and licence-email counters for /api/health.
+ *
+ * `email_accepted` counts sends the provider accepted, which is not the same as delivered: a
+ * provider can accept a message and never hand it to the recipient's mail server. Compare it with
+ * what buyers report, and treat a large gap as a provider fault.
+ */
+export async function counters(env) {
+  const read = async (k) => Number((env.LICENCES && (await env.LICENCES.get(k))) || 0);
+  return {
+    licences_issued: await read('stats:licences_issued'),
+    email_accepted: await read('stats:email_accepted'),
+    email_failed: await read('stats:email_failed'),
+  };
+}
 
 export const KIND_NAME = {
   pro: 'Pagetree Pro',
@@ -122,7 +155,9 @@ export async function webhook(request, env, origin, fetchFn = fetch) {
     const email = buyerEmail(s);
     const payload = await payloadFor({ source: s.id, email, iat: s.created, kind: kindOf(s, env) });
     const key = await keyFor(payload, env);
+    const fresh = !(env.LICENCES && (await env.LICENCES.get(`p:${payload.id}`)));
     await remember(env, s, payload);
+    if (fresh) await bump(env, 'stats:licences_issued');
     if (email && env.LICENCES && !(await env.LICENCES.get(`sent:${s.id}`))) {
       // The licence is already issued and stored, so a failed key email must never fail the
       // webhook: Stripe would retry for days and then disable the endpoint. Leave sent:<session>
@@ -130,11 +165,13 @@ export async function webhook(request, env, origin, fetchFn = fetch) {
       try {
         if (await sendKeys(env, email, [{ key, payload }], origin)) {
           await env.LICENCES.put(`sent:${s.id}`, '1');
+          await bump(env, 'stats:email_accepted');
         }
       } catch (err) {
         const reason = String(err?.message || err).slice(0, 200);
         console.error(`licence email failed for ${s.id}: ${reason}`);
         await env.LICENCES.put(`email_failed:${s.id}`, reason);
+        await bump(env, 'stats:email_failed');
       }
     }
     return { status: 200, body: `issued ${payload.id}` };
@@ -175,7 +212,14 @@ export async function lost(email, ip, env, origin) {
     const payload = { v: 1, p: PRODUCT, k: rec.k || 'pro', id: rec.id, e: rec.e, h: rec.h, iat: rec.iat };
     keys.push({ key: await keyFor(payload, env), payload });
   }
-  if (keys.length) await sendKeys(env, addr, keys, origin);
+  if (keys.length) {
+    try {
+      if (await sendKeys(env, addr, keys, origin)) await bump(env, 'stats:email_accepted');
+    } catch (err) {
+      await bump(env, 'stats:email_failed');
+      throw err;
+    }
+  }
   return { ok: true };
 }
 

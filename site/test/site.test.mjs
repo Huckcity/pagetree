@@ -518,6 +518,66 @@ test('/lost resends purchased keys and enforces hourly rate limit', async () => 
   assert.match(await r4.text(), /Too many requests/i);
 });
 
+test('licence-email counters separate accepted sends from failures and appear on /api/health', async () => {
+  const { pub, priv } = await generateKeyPair();
+  const kv = makeKV();
+  const emails = [];
+  const env = makeEnv({ priv, pub, kv, emails });
+  let failNext = true;
+  env.EMAIL = {
+    async send(msg) {
+      if (failNext) {
+        failNext = false;
+        throw new Error('E_RECIPIENT_SUPPRESSED');
+      }
+      emails.push(msg);
+    },
+  };
+
+  const sessionObj = {
+    id: 'cs_test_counters01',
+    payment_link: 'plink_pro_1',
+    mode: 'payment',
+    status: 'complete',
+    payment_status: 'paid',
+    payment_intent: 'pi_test_counters_1',
+    created: 1796258000,
+    customer_details: { email: 'buyer@agency.example' },
+  };
+  const body = JSON.stringify({
+    type: 'checkout.session.completed',
+    livemode: false,
+    data: { object: sessionObj },
+  });
+  const sig = await signForTest(body, env.STRIPE_WEBHOOK_SECRET);
+  const post = () =>
+    worker.fetch(
+      new Request('https://pagetree.dev/api/stripe', {
+        method: 'POST',
+        headers: { 'stripe-signature': sig },
+        body,
+      }),
+      env,
+      {},
+      async () => Response.json(sessionObj),
+    );
+  const health = async () =>
+    (await worker.fetch(new Request('https://pagetree.dev/api/health'), env)).json();
+
+  await post(); // the key email throws
+  let h = await health();
+  assert.equal(h.licences_issued, 1);
+  assert.equal(h.email_failed, 1);
+  assert.equal(h.email_accepted, 0);
+
+  await post(); // Stripe redelivers and the binding works
+  h = await health();
+  assert.equal(h.licences_issued, 1, 'a redelivery must not count a second licence');
+  assert.equal(h.email_failed, 1);
+  assert.equal(h.email_accepted, 1);
+  assert.equal(emails.length, 1);
+});
+
 test('Worker redirects /buy/*, /pricing, www host, and reports /api/health', async () => {
   const { pub, priv } = await generateKeyPair();
   const env = makeEnv({ priv, pub });

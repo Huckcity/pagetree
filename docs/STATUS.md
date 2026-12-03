@@ -8,7 +8,7 @@ https://api.pagetree.dev (GitHub: https://github.com/Huckcity/pagetree).**
 - **Repository**: https://github.com/Huckcity/pagetree (public, AGPL-3.0-only + commercial licence, tag `v0.1.0`).
 - **Domain**: `pagetree.dev` (Cloudflare Registrar, zone `9c01aba6dcf47f457c008548d15ab6fc`, auto-renew on, WHOIS redaction on).
 - **Cloudflare Worker (`pagetree-site`)**: live at `https://pagetree.dev`, `https://www.pagetree.dev` (301 → apex), and `https://pagetree.algd.store`; KV namespace `pagetree-licences` (`e334d13cfe5f40f3bbbca15a4e428c54`); Email Routing `support@pagetree.dev` and `hello@pagetree.dev` → `adam@algd.store`.
-- **Email Sending (`pagetree.dev`)**: onboarded 2026-12-03; sending subdomain `a66eee7ef485483a9f8ffe614443899c`, return path `cf-bounce.pagetree.dev`, DKIM selector `cf-bounce`, SPF `include:_spf.mx.cloudflare.net`, DMARC `v=DMARC1; p=reject;`. `cf email-sending subdomains dns status` reports `status: ready` with no record errors. `licence@pagetree.dev` is the only sender; `licence@pagetree.algd.store` was never onboarded to Email Sending (it could not send) and was removed from `allowed_sender_addresses`.
+- **Email Sending**: onboarded 2026-12-03 on `pagetree.dev` (subdomain `a66eee7ef485483a9f8ffe614443899c`, return path `cf-bounce.pagetree.dev`) and on `mail.pagetree.dev` (subdomain `9b76776449ab467d8fdaf1e09d44c947`, return path `cf-bounce.mail.pagetree.dev`); DKIM selector `cf-bounce`, SPF `include:_spf.mx.cloudflare.net`, DMARC `v=DMARC1; p=none; rua=mailto:support@pagetree.dev` on both. Both report `status: ready` with no record errors. Key email is sent from `licence@mail.pagetree.dev`; `licence@pagetree.dev` stays allowed while the provider fault is open. `licence@pagetree.algd.store` was never onboarded (it could not send) and is not listed. Delivery is currently broken at the provider: `docs/EMAIL-DELIVERY.md`.
 - **Hosted Batch API (`pagetree-api`, Fly.io `iad`, 1 GB RAM)**: live at `https://api.pagetree.dev` (`https://pagetree-api.fly.dev`), Let's Encrypt TLS issued, zero-retention default (`retention: "none"`).
 - **Offline Ed25519 licence public key (`PGT1`)**: `PMH7KfwNVcx-f5tavAbzZ32DUq8sKzDn8POgMaAikK8` (private key stored in encrypted secrets store as `PAGETREE_LICENCE_SIGNING_KEY` and Cloudflare Worker secret `LICENCE_SIGNING_KEY`).
 - **Live Stripe objects (ALGD shared account `acct_1UKO7rISCz7PyaP9`, verified read-only `livemode: true`, `active: true`)**:
@@ -92,9 +92,9 @@ Four defects found by the Charter §7 parser soak and by checking the live licen
    key email would have failed, and a failing send returned 500 from the Stripe webhook (Stripe
    retries, then disables the endpoint) even though the licence was already issued. The domain is
    now onboarded, the webhook issues the licence and records `email_failed:<session>` instead of
-   failing, and a redelivery retries the send. Site tests 9/9 (`node --test test/site.test.mjs`);
-   deployed as Worker version `3464b252-b0ee-4c84-b09d-75debab76186`; `/api/health` reports
-   `mail: true`.
+   failing, and a redelivery retries the send. Site tests 10/10 (`node --test test/site.test.mjs`);
+   deployed as Worker version `e4050811-f9c6-423f-9198-1c7cc324ea75`; `/api/health` reports
+   `mail: true` plus `licences_issued`, `email_accepted` and `email_failed`.
 5. **Popup annotations in rebuilt files (ISO 14289-1 7.18.1)** — the rebuild skipped `Popup`
    annotations when it wrapped annotations in structure elements, so the rebuilt
    `corporate-reports/31c6677632720b8f.pdf` failed veraPDF on one check ("an annotation, excluding
@@ -104,15 +104,20 @@ Four defects found by the Charter §7 parser soak and by checking the live licen
    (8.9.2.4.9). That document's rebuild now passes veraPDF, and its PDF/UA-2 rebuild passes
    Pagetree's UA-2 check with 0 errors.
 
-Open: Cloudflare accepted all four test sends (`queued`, message ids returned, no bounces, quota
-usage still 0) but nothing reached `adam@algd.store` in 40 minutes, and a control send from the
-estate's already-working `mail.batchmark.dev` queued the same way — the delay is upstream of
-Pagetree's configuration and needs a follow-up before the first real sale.
+Open: licence email delivery. Every send is accepted and queued and none is delivered; eight attempts
+across three transports, both sending subdomains, DMARC `p=none` and email preview off did not change
+it, and a control from the estate's already-working `mail.batchmark.dev` queues the same way. The
+evidence, the ruled-out causes, a reproduction and the escalation text for Cloudflare are in
+`docs/EMAIL-DELIVERY.md`. No customer is affected (no licence has been sold yet) and a buyer's key is
+delivered on the post-payment `/claim` page. `/api/health` now reports `licences_issued`,
+`email_accepted` and `email_failed` so the gap is visible without reading logs.
 
 ## Next actions (post-v0.1.0 / M2-M4)
 
-1. Confirm the first licence email actually arrives (Cloudflare queued every send; see the open item
-   above) and monitor the first real purchase / webhook delivery in Stripe events.
+1. Licence email: escalate the provider fault described in `docs/EMAIL-DELIVERY.md` (account, eight
+   message ids and the control test are in it) and watch `email_accepted` against `licences_issued` on
+   `/api/health`. A second transport needs a provider credential Adam has to supply — the estate's
+   SES keys belong to other products and Resend has no key in the secrets store.
 2. Replace eager ToUnicode materialisation with lazy ranges. Diagnosed 2026-12-03: the
    `fuzz_fonts_cmaps` slow units are `CMap::parse` materialising 38,991–50,669 `bf` entries —
    `HashMap<u32, String>::insert` dominates 23 of 35 gdb samples, while `TtFont`, `Cff` and `Type1`

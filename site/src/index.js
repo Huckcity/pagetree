@@ -1,5 +1,5 @@
 // Pagetree Cloudflare Worker: static WebAssembly checker assets plus /buy/*, /claim, /lost, /api/stripe, /api/health, and /api/licence/revoked.
-import { claim, lost, webhook, revokedList } from './sales.js';
+import { claim, counters, lost, webhook, revokedList } from './sales.js';
 import { claimPage, failPage, lostPage } from './pages.js';
 import { SESSION_RE, secret } from './stripe.js';
 
@@ -85,8 +85,11 @@ export default {
         kv: !!env.LICENCES,
         live: String(env.LIVEMODE) === 'true',
       };
+      // email_accepted counts sends the provider accepted, not deliveries: a provider can accept a
+      // message and never hand it over, so a gap against licences_issued is an operator signal.
+      const stats = await counters(env);
       return Response.json(
-        { ok: Object.values(has).every(Boolean), ...has },
+        { ok: Object.values(has).every(Boolean), ...has, ...stats },
         { headers: { 'cache-control': 'no-store' } },
       );
     }

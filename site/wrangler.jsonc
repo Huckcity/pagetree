@@ -16,14 +16,14 @@
     { "pattern": "pagetree.algd.store", "custom_domain": true }
   ],
   "observability": { "enabled": true },
-  // Key emails go from licence@pagetree.dev, the only sender onboarded to Cloudflare Email Sending
-  // (sending subdomain a66eee7ef485483a9f8ffe614443899c, return path cf-bounce.pagetree.dev,
-  // DKIM selector cf-bounce, DMARC p=reject). licence@pagetree.algd.store was never onboarded and
-  // could not send, so it is not listed.
+  // Key emails go from licence@mail.pagetree.dev (Cloudflare Email Sending subdomain
+  // 9b76776449ab467d8fdaf1e09d44c947, return path cf-bounce.mail.pagetree.dev, DKIM selector
+  // cf-bounce, DMARC p=none until alignment is verified in received headers). licence@pagetree.dev
+  // stays allowed while the provider fault in docs/EMAIL-DELIVERY.md is open.
   "send_email": [
     {
       "name": "EMAIL",
-      "allowed_sender_addresses": ["licence@pagetree.dev"]
+      "allowed_sender_addresses": ["licence@mail.pagetree.dev", "licence@pagetree.dev"]
     }
   ],
   "kv_namespaces": [
