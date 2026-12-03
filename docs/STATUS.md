@@ -113,9 +113,13 @@ Pagetree's configuration and needs a follow-up before the first real sale.
 
 1. Confirm the first licence email actually arrives (Cloudflare queued every send; see the open item
    above) and monitor the first real purchase / webhook delivery in Stripe events.
-2. Diagnose the remaining slow units: `fuzz_fonts_cmaps` still spends ~7 s per input under ASan on
-   font-program parsing after the ToUnicode bound, and a hostile `fuzz_forms` input still costs
-   ~0.4 s of validation in release.
+2. Replace eager ToUnicode materialisation with lazy ranges. Diagnosed 2026-12-03: the
+   `fuzz_fonts_cmaps` slow units are `CMap::parse` materialising 38,991–50,669 `bf` entries —
+   `HashMap<u32, String>::insert` dominates 23 of 35 gdb samples, while `TtFont`, `Cff` and `Type1`
+   parse in under 1 µs. One parse costs 345–430 ms in release and ~7 s under ASan. Storing
+   `beginbfrange` string ranges as `(lo, hi, base)` and resolving them in a `unicode(code)` lookup
+   removes both the `MAX_BF_ENTRIES` cap and the per-parse cost; about 12 call sites across
+   `pdfobj`, `pdftext` and `verify` read `bf` today.
 3. J8: on this corpus at most 37.0% of expected leaves can be role-correct, because Span and Link
    are 63.0% of the mass (see the error budget in `docs/SCOREBOARD.md`). The block-tagged levers
    are letter and roman-numeral list markers (`Lbl` coverage 0.822), `Caption` detection (36
