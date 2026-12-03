@@ -39,7 +39,7 @@ from the 1 h/target soak.
 | J1 no-harm preserved (tagged) | 376/376 = 100.0% | 100% | pass |
 | J8 rebuilt real docs pass veraPDF (UA-1) | 376/376 = 100.0% (err=0) | ≥95% | pass |
 | J8 rebuilt all docs pass veraPDF (UA-1) | 395/395 = 100.0% (err=0) | ≥95% | pass |
-| UA-2 remediation (`--ua2 --rebuild`) | 20/20 (100%) synth; 35/35 (100%) stratified 7-pub real | ≥95% | pass |
+| UA-2 remediation (`--ua2 --rebuild`) | 20/20 (100%) synth; 35/35 (100%) stratified 7-pub real — re-measured 2026-12-03 on the fixed build | ≥95% | pass |
 | J8 fixtures role accuracy / exact | 88.8% / 78.9% (N=19) | ≥80% | pass |
 | J8 strict UA-1 role accuracy / exact | 41.0% / 0.7% (N=152) | ≥80% | fail (M1 cut rule) |
 | J8 real-tagged role accuracy / exact | 38.6% / 0.5% (N=376) | ≥80% | fail (M1 cut rule) |
@@ -48,7 +48,7 @@ from the 1 h/target soak.
 | Throughput & RSS | 418 p/s (1c synth), 410 p/s (8c 10,066 real pages), 282 MB RSS (2,000p) | 20 p/s, <1.5 GB | pass |
 | Hosted API (`crates/api`) | 12/12 tests (auth, isolation, 0-retention, 429, live-key guard), p95 9.94 ms/page | ≤2 s/page p95 | pass |
 | WASM browser checker (`crates/wasm`) | 384 KB gzipped, verified live on https://pagetree.dev/ | ≤6 MB gzip | pass |
-| Parser fuzzing (`fuzz/`) | 1 h/target on seeded corpora (1,499–1,500 seeds each): `fuzz_lexer_xref` 193,665 runs, `fuzz_xmp` 2,522,381, `fuzz_fonts_cmaps` 56,268, `fuzz_forms` 48,722 — 0 crashes; `fuzz_content` 640,054 runs then 1 crash (fixed; the artifact re-runs in 4 ms). 7 slow units kept. Confirmation soak on the fixed build started 19:24 | ≥1 h/parser before M2 | in progress |
+| Parser fuzzing (`fuzz/`) | 1 h/target on the fixed build with seeded corpora (1,499–1,500 seeds each): 7,052,737 runs — `fuzz_xmp` 4,975,855, `fuzz_content` 1,730,230, `fuzz_lexer_xref` 214,029, `fuzz_fonts_cmaps` 83,493, `fuzz_forms` 49,130 — 0 crashes, peak RSS 1,523 MB, slowest unit 15 s, 12 slow units kept (all ToUnicode materialisation) | ≥1 h/parser before M2 | pass |
 
 ### J8 by publisher (N=376)
 
