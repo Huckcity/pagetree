@@ -38,7 +38,7 @@
 
 <main id="main">
 <section class="hero">
-  <div class="eyebrow">Reproducible Verification · Revision ea2a62e</div>
+  <div class="eyebrow">Reproducible Verification · Revision 2271830</div>
   <h1>Reproduce every scoreboard figure from a fresh clone.</h1>
   <p class="lede">Every claim published on Pagetree comes directly from <code>bench/scoreboard --full</code> run against pinned external validators and SHA-256-verified public corpora. Nothing from the benchmark harness is linked into the shipped binary.</p>
 </section>
@@ -73,7 +73,7 @@ gzip -c site/public/pkg/pagetree_wasm_bg.wasm | wc -c</pre>
 </section>
 
 <section>
-  <h2>Full judge scoreboard (Checkpoint 6, revision <code>ea2a62e</code>)</h2>
+  <h2>Full judge scoreboard (revision <code>2271830</code>)</h2>
   <p class="sub">Run date: 2026-12-03. Validator: veraPDF 1.30.4. Unique documents: 416 (152 strict UA-1 real documents, 376 real-tagged publications, 20 conformance fixtures, 20 synthetic source-truth documents).</p>
 
   <div class="table-wrap">
@@ -127,19 +127,19 @@ gzip -c site/public/pkg/pagetree_wasm_bg.wasm | wc -c</pre>
         </tr>
       </thead>
       <tbody>
-        <tr><td class="mono">ca-partner</td><td class="num">11</td><td class="num">33.1%</td><td class="num">50.9%</td><td class="num">0.915</td><td class="num">0/11</td><td class="num">11/11 (100.0%)</td><td class="num">0</td></tr>
-        <tr><td class="mono">corporate-reports</td><td class="num">34</td><td class="num">33.9%</td><td class="num">64.8%</td><td class="num">0.885</td><td class="num">0/34</td><td class="num">34/34 (100.0%)</td><td class="num">0</td></tr>
-        <tr><td class="mono">courts.ca.gov</td><td class="num">194</td><td class="num">41.6%</td><td class="num">60.4%</td><td class="num">0.924</td><td class="num">1/194</td><td class="num">194/194 (100.0%)</td><td class="num">0</td></tr>
-        <tr><td class="mono">eu-publications</td><td class="num">35</td><td class="num">44.6%</td><td class="num">69.5%</td><td class="num">0.933</td><td class="num">1/35</td><td class="num">35/35 (100.0%)</td><td class="num">0</td></tr>
-        <tr><td class="mono">uk-gov.uk</td><td class="num">35</td><td class="num">42.3%</td><td class="num">69.5%</td><td class="num">0.939</td><td class="num">0/35</td><td class="num">35/35 (100.0%)</td><td class="num">0</td></tr>
-        <tr><td class="mono">universities</td><td class="num">32</td><td class="num">40.8%</td><td class="num">60.9%</td><td class="num">0.652</td><td class="num">0/32</td><td class="num">32/32 (100.0%)</td><td class="num">0</td></tr>
-        <tr><td class="mono">us-federal</td><td class="num">35</td><td class="num">16.5%</td><td class="num">44.2%</td><td class="num">0.893</td><td class="num">0/35</td><td class="num">35/35 (100.0%)</td><td class="num">0</td></tr>
+        <tr><td class="mono">ca-partner</td><td class="num">11</td><td class="num">33.6%</td><td class="num">53.7%</td><td class="num">0.903</td><td class="num">0/11</td><td class="num">11/11 (100.0%)</td><td class="num">0</td></tr>
+        <tr><td class="mono">corporate-reports</td><td class="num">34</td><td class="num">34.0%</td><td class="num">65.2%</td><td class="num">0.885</td><td class="num">0/34</td><td class="num">34/34 (100.0%)</td><td class="num">0</td></tr>
+        <tr><td class="mono">courts.ca.gov</td><td class="num">194</td><td class="num">43.9%</td><td class="num">63.2%</td><td class="num">0.924</td><td class="num">1/194</td><td class="num">194/194 (100.0%)</td><td class="num">0</td></tr>
+        <tr><td class="mono">eu-publications</td><td class="num">35</td><td class="num">45.1%</td><td class="num">72.8%</td><td class="num">0.934</td><td class="num">1/35</td><td class="num">35/35 (100.0%)</td><td class="num">0</td></tr>
+        <tr><td class="mono">uk-gov.uk</td><td class="num">35</td><td class="num">45.6%</td><td class="num">75.2%</td><td class="num">0.956</td><td class="num">0/35</td><td class="num">35/35 (100.0%)</td><td class="num">0</td></tr>
+        <tr><td class="mono">universities</td><td class="num">32</td><td class="num">39.7%</td><td class="num">61.2%</td><td class="num">0.652</td><td class="num">0/32</td><td class="num">32/32 (100.0%)</td><td class="num">0</td></tr>
+        <tr><td class="mono">us-federal</td><td class="num">35</td><td class="num">24.6%</td><td class="num">55.5%</td><td class="num">0.905</td><td class="num">0/35</td><td class="num">35/35 (100.0%)</td><td class="num">0</td></tr>
       </tbody>
     </table>
   </div>
 
   <div class="callout">
-    <p><strong>Additional measurements on v0.1.0:</strong> PDF/UA-2 remediation passes 20/20 (100%) on synthetic documents and 35/35 (100%, 0 errors) on a stratified 7-publisher real sample. Single-core throughput measures 418.1 pages/s (synthetic), 8-core real-corpus throughput measures 409.6 pages/s (10,066 pages in 24.6 s), and single-file 2,000-page remediation uses 282 MB peak RSS. The browser WebAssembly module is 384 KB gzipped. Parser fuzzing executed 2,340,504 libFuzzer runs across 5 parser targets with 0 crashes.</p>
+    <p><strong>Additional measurements:</strong> PDF/UA-2 remediation passes 20/20 (100%) on synthetic documents and 36/36 (100%, 0 errors) on a real sample of five documents per publisher plus one link-heavy federal report. Parser fuzzing executed 7,052,737 libFuzzer runs across 5 parser targets, one hour per target, with 0 crashes. The browser WebAssembly module is 386 KB gzipped. On the first release, single-core throughput measured 418.1 pages/s (synthetic), 8-core real-corpus throughput measured 409.6 pages/s (10,066 pages in 24.6 s), and single-file 2,000-page remediation used 282 MB peak RSS.</p>
   </div>
 </section>
 </main>

@@ -6,6 +6,7 @@ https://api.pagetree.dev (GitHub: https://github.com/Huckcity/pagetree).**
 ## Live deployment & IDs (no secrets)
 
 - **Repository**: https://github.com/Huckcity/pagetree (public, AGPL-3.0-only + commercial licence, tags `v0.1.0` and `v0.1.1`).
+- **Release v0.1.1** (2026-12-03, commit `6d387d5`): https://github.com/Huckcity/pagetree/releases/tag/v0.1.1 with Linux x86_64/aarch64, macOS arm64/x86_64 and Windows binaries plus `SHA256SUMS`; the Linux binary was downloaded, checksum-verified and run. Live on it: API Fly release v3 (`/healthz` reports `0.1.1`) and Worker version `e2a8e57b-0071-486f-81e1-56a2a6a4aded` (WASM checker reports Pagetree 0.1.1).
 - **Domain**: `pagetree.dev` (Cloudflare Registrar, zone `9c01aba6dcf47f457c008548d15ab6fc`, auto-renew on, WHOIS redaction on).
 - **Cloudflare Worker (`pagetree-site`)**: live at `https://pagetree.dev`, `https://www.pagetree.dev` (301 → apex), and `https://pagetree.algd.store`; KV namespace `pagetree-licences` (`e334d13cfe5f40f3bbbca15a4e428c54`); Email Routing `support@pagetree.dev` and `hello@pagetree.dev` → `adam@algd.store`.
 - **Email Sending**: onboarded 2026-12-03 on `pagetree.dev` (subdomain `a66eee7ef485483a9f8ffe614443899c`, return path `cf-bounce.pagetree.dev`) and on `mail.pagetree.dev` (subdomain `9b76776449ab467d8fdaf1e09d44c947`, return path `cf-bounce.mail.pagetree.dev`); DKIM selector `cf-bounce`, SPF `include:_spf.mx.cloudflare.net`, DMARC `v=DMARC1; p=none; rua=mailto:support@pagetree.dev` on both. Both report `status: ready` with no record errors. Key email is sent from `licence@mail.pagetree.dev`; `licence@pagetree.dev` stays allowed while the provider fault is open. `licence@pagetree.algd.store` was never onboarded (it could not send) and is not listed. Delivery is currently broken at the provider: `docs/EMAIL-DELIVERY.md`.
@@ -47,7 +48,7 @@ from the 1 h/target soak.
 | J7 end-to-end (remediated docs) | 20/20 = 100.0% | gate | pass |
 | Throughput & RSS | 418 p/s (1c synth), 410 p/s (8c 10,066 real pages), 282 MB RSS (2,000p) | 20 p/s, <1.5 GB | pass |
 | Hosted API (`crates/api`) | 12/12 tests (auth, isolation, 0-retention, 429, live-key guard), p95 9.94 ms/page | ≤2 s/page p95 | pass |
-| WASM browser checker (`crates/wasm`) | 384 KB gzipped, verified live on https://pagetree.dev/ | ≤6 MB gzip | pass |
+| WASM browser checker (`crates/wasm`) | 386 KB gzipped (395,146 B, v0.1.1), verified live on https://pagetree.dev/ | ≤6 MB gzip | pass |
 | Parser fuzzing (`fuzz/`) | 1 h/target on the fixed build with seeded corpora (1,499–1,500 seeds each): 7,052,737 runs — `fuzz_xmp` 4,975,855, `fuzz_content` 1,730,230, `fuzz_lexer_xref` 214,029, `fuzz_fonts_cmaps` 83,493, `fuzz_forms` 49,130 — 0 crashes, peak RSS 1,523 MB, slowest unit 15 s, 12 slow units kept (all ToUnicode materialisation) | ≥1 h/parser before M2 | pass |
 
 ### J8 by publisher (N=376)

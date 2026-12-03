@@ -58,7 +58,7 @@
     </div>
     <div class="proof-metric">
       <strong>410 pages/s</strong>
-      <span>10,066 real pages processed in 24.6 s on 8 cores; 381 KB gzipped WASM checker</span>
+      <span>10,066 real pages processed in 24.6 s on 8 cores; 386 KB gzipped WASM checker</span>
     </div>
   </div>
 
@@ -78,7 +78,7 @@
         <li class="rail-node depth-2" data-tag="Artifact">Artifact<span class="node-meta">Margins · Bleed</span></li>
       </ul>
       <div class="rail-footer">
-        Runs the same Rust validator compiled to WebAssembly (381 KB gzipped). Zero uploads leave this tab.
+        Runs the same Rust validator compiled to WebAssembly (386 KB gzipped). Zero uploads leave this tab.
       </div>
     </aside>
 
@@ -121,7 +121,7 @@
 </section>
 
 <section id="evidence">
-  <div class="eyebrow">Measured Results · Revision ea2a62e · veraPDF 1.30.4</div>
+  <div class="eyebrow">Measured Results · Revision 2271830 · veraPDF 1.30.4</div>
   <h2>Every figure comes from independent external judges.</h2>
   <p class="sub">All numbers below were produced from a fresh clone using veraPDF 1.30.4, poppler, Ghostscript, pikepdf, and Pillow SSIM on 416 unique documents across 7 public publisher corpora. <a href="/reproduce/">Read the exact reproduction commands and per-publisher breakdown.</a></p>
 
@@ -188,7 +188,7 @@
           <td class="mono">UA-2 Remediation</td>
           <td>Passes veraPDF UA-2 after <code>--ua2 --rebuild</code></td>
           <td class="num">100% / 100%</td>
-          <td>20/20 synthetic; 35/35 stratified 7-publisher real sample (0 errors)</td>
+          <td>20/20 synthetic; 36/36 real (five per publisher plus one link-heavy report, 0 errors)</td>
         </tr>
         <tr>
           <td class="mono">Throughput &amp; RSS</td>
@@ -313,7 +313,7 @@ pagetree batch ./inbox -o ./remediated --rebuild --jobs 8</pre>
 
   <details class="faq-item">
     <summary>Do my PDFs leave my computer when I use the browser checker?</summary>
-    <p>Every browser check runs inside a local WebAssembly module (381 KB gzipped) in your tab. Zero document bytes are transmitted over the network, and this site loads zero third-party fonts or analytics scripts.</p>
+    <p>Every browser check runs inside a local WebAssembly module (386 KB gzipped) in your tab. Zero document bytes are transmitted over the network, and this site loads zero third-party fonts or analytics scripts.</p>
   </details>
 
   <details class="faq-item">

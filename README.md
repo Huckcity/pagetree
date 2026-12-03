@@ -13,7 +13,7 @@ Every number in this README comes from a fresh-clone run of `bench/scoreboard --
 | Pass→fail regressions on tagged inputs (J1) | **0** (N=416) | 0 |
 | veraPDF `ERROR` results | **0** before / **0** after / **0** rebuilt (N=416) | 0 |
 | Rebuilt real documents passing veraPDF UA-1 (J8) | **100.0%** (376/376 across 7 publishers) | ≥95% |
-| Rebuilt real documents passing veraPDF UA-2 (stratified 7-publisher sample) | **100.0%** (35/35; synthetic 20/20) | ≥95% |
+| Rebuilt real documents passing veraPDF UA-2 (five per publisher plus one link-heavy report) | **100.0%** (36/36; synthetic 20/20) | ≥95% |
 | Render SSIM mean / min (J3, pdfium 150 DPI) | **1.000000 / 1.000000** (N=416) | ≥0.999 / ≥0.995 |
 | Text fidelity (J4) | **100.00%** (N=416) | ≥99.9% |
 | Structural integrity (J6: qpdf, pikepdf, Ghostscript) | **100.0%** (416/416) | 100% |
@@ -21,7 +21,7 @@ Every number in this README comes from a fresh-clone run of `bench/scoreboard --
 | Fixture structure role accuracy / exact (J8) | **90.1% / 78.9%** (N=19) | ≥80% |
 | Real publisher structure role accuracy (J8, assisted remediation) | **43.3%** strict UA-1 (N=152), **40.8%** real-tagged (N=376) | ≥80% |
 | Throughput & memory | **418 pages/s** (1 core, synthetic), **410 pages/s** (8 cores, 10,066 real pages in 24.6 s), **282 MB RSS** on a 2,000-page PDF | 20 p/s, <1.5 GB |
-| Browser WebAssembly checker (`crates/wasm`) | **381 KB gzipped** | ≤6 MB |
+| Browser WebAssembly checker (`crates/wasm`) | **386 KB gzipped** | ≤6 MB |
 
 Semantic remediation on complex real-world layouts is assisted: machine conformance to PDF/UA-1 passes on 376/376 real publications while preserving pixels and text, and human review of complex semantic roles remains advisable. See `docs/SCOREBOARD.md` for the per-publisher breakdown across `courts.ca.gov`, `uk-gov.uk`, `eu-publications`, `us-federal`, `universities`, `corporate-reports`, and `ca-partner`.
 
@@ -76,7 +76,7 @@ bench/scoreboard --full --workers 4
 - `crates/verify`: native PDF/UA-1 and PDF/UA-2 rule engines.
 - `crates/pipeline`: end-to-end check and fix orchestration with the do-no-harm gate.
 - `crates/cli`: `pagetree` binary (`check`, `fix`, `batch`, `batch-check`, `licence`).
-- `crates/wasm`: WebAssembly checker for the browser (381 KB gzipped).
+- `crates/wasm`: WebAssembly checker for the browser (386 KB gzipped).
 - `crates/api`: zero-retention HTTP batch API (`pagetree-api`).
 - `web/` and `site/`: browser checker, documentation, legal pages, and Cloudflare Worker.
 - `fuzz/`: 5 `cargo-fuzz` targets (`fuzz_lexer_xref`, `fuzz_content`, `fuzz_fonts_cmaps`, `fuzz_xmp`, `fuzz_forms`).
