@@ -9,7 +9,7 @@ https://api.pagetree.dev (GitHub: https://github.com/Huckcity/pagetree).**
 - **Release v0.1.1** (2026-12-03, commit `6d387d5`): https://github.com/Huckcity/pagetree/releases/tag/v0.1.1 with Linux x86_64/aarch64, macOS arm64/x86_64 and Windows binaries plus `SHA256SUMS`; the Linux binary was downloaded, checksum-verified and run. Live on it: API Fly release v3 (`/healthz` reports `0.1.1`) and Worker version `e2a8e57b-0071-486f-81e1-56a2a6a4aded` (WASM checker reports Pagetree 0.1.1).
 - **Domain**: `pagetree.dev` (Cloudflare Registrar, zone `9c01aba6dcf47f457c008548d15ab6fc`, auto-renew on, WHOIS redaction on).
 - **Cloudflare Worker (`pagetree-site`)**: live at `https://pagetree.dev`, `https://www.pagetree.dev` (301 → apex), and `https://pagetree.algd.store`; KV namespace `pagetree-licences` (`e334d13cfe5f40f3bbbca15a4e428c54`); Email Routing `support@pagetree.dev` and `hello@pagetree.dev` → `adam@algd.store`.
-- **Email Sending**: onboarded 2026-12-03 on `pagetree.dev` (subdomain `a66eee7ef485483a9f8ffe614443899c`, return path `cf-bounce.pagetree.dev`) and on `mail.pagetree.dev` (subdomain `9b76776449ab467d8fdaf1e09d44c947`, return path `cf-bounce.mail.pagetree.dev`); DKIM selector `cf-bounce`, SPF `include:_spf.mx.cloudflare.net`, DMARC `v=DMARC1; p=none; rua=mailto:support@pagetree.dev` on both. Both report `status: ready` with no record errors. Key email is sent from `licence@mail.pagetree.dev`; `licence@pagetree.dev` stays allowed while the provider fault is open. `licence@pagetree.algd.store` was never onboarded (it could not send) and is not listed. Delivery is currently broken at the provider: `docs/EMAIL-DELIVERY.md`.
+- **Email Sending**: onboarded 2026-12-03 on `pagetree.dev` (subdomain `a66eee7ef485483a9f8ffe614443899c`, return path `cf-bounce.pagetree.dev`) and on `mail.pagetree.dev` (subdomain `9b76776449ab467d8fdaf1e09d44c947`, return path `cf-bounce.mail.pagetree.dev`); DKIM selector `cf-bounce`, SPF `include:_spf.mx.cloudflare.net`, DMARC `v=DMARC1; p=none; rua=mailto:support@pagetree.dev` on both. MX, SPF and DKIM are published for both (checked 2026-12-03 22:30 UTC). Email preview is off for `pagetree.dev` and on for `mail.pagetree.dev`. Key email is sent from `licence@mail.pagetree.dev`; `licence@pagetree.dev` stays allowed. `licence@pagetree.algd.store` was never onboarded (it could not send) and is not listed. Sends are currently queued and not arriving: `docs/EMAIL-DELIVERY.md`.
 - **Hosted Batch API (`pagetree-api`, Fly.io `iad`, 1 GB RAM)**: live at `https://api.pagetree.dev` (`https://pagetree-api.fly.dev`), Let's Encrypt TLS issued, zero-retention default (`retention: "none"`).
 - **Offline Ed25519 licence public key (`PGT1`)**: `PMH7KfwNVcx-f5tavAbzZ32DUq8sKzDn8POgMaAikK8` (private key stored in encrypted secrets store as `PAGETREE_LICENCE_SIGNING_KEY` and Cloudflare Worker secret `LICENCE_SIGNING_KEY`).
 - **Live Stripe objects (ALGD shared account `acct_1UKO7rISCz7PyaP9`, verified read-only `livemode: true`, `active: true`)**:
@@ -65,7 +65,7 @@ from the 1 h/target soak.
 
 ## Post-v0.1.0 hardening (2026-12-03)
 
-Defects found after v0.1.0 by the Charter §7 parser soak, by checking the live licence path, and by the J8 and UA-2 measurements. All of them ship in v0.1.1.
+Defects found after v0.1.0 by the Charter §7 parser soak, by checking the live licence path, and by the J8 and UA-2 measurements, and by re-checking the live sales path. Items 1–6 ship in v0.1.1; item 7 changes only the API and the site, which are deployed from `main`.
 
 1. **Content-stream parser crash (fuzz target `fuzz_content`)** — `crates/pdfobj/src/content.rs`
    computed an inline image's unfiltered length as `width * components * bpc / 8 * height` and
@@ -119,12 +119,24 @@ Defects found after v0.1.0 by the Charter §7 parser soak, by checking the live 
    rich text now becomes `/Contents`; empty or unreadable rich text is removed. The checker has the
    same comparison as `ua2-annot-markup-rc`.
 
-Open: licence email delivery is delayed at the provider. Every send is accepted with the recipient
-under `queued`; the `mail.batchmark.dev` control sent at 18:31 UTC arrived at 21:18 UTC, and no
-Pagetree message had arrived by 21:55 UTC. The evidence, the ruled-out causes, a reproduction and
-the escalation text for Cloudflare are in `docs/EMAIL-DELIVERY.md`. No customer is affected (no
-licence has been sold yet) and a buyer's key is delivered on the post-payment `/claim` page.
-`/api/health` reports `licences_issued`, `email_accepted` and `email_failed`.
+7. **Hosted Batch subscribers could not use the API (`7202a4a`)** — `/claim` shows a Hosted Batch
+   subscriber a `PGT1` key of kind `api`, but the API accepted only tokens from the
+   `PAGETREE_API_KEYS` list, the docs pointed at `pagetree.dev/batch/*` (404), and an ended
+   subscription never revoked anything. The API now accepts `api` keys verified offline against the
+   production Ed25519 key and refreshes `https://pagetree.dev/api/licence/revoked` every 5 minutes;
+   the webhook revokes a key on `customer.subscription.deleted`; the docs show
+   `https://api.pagetree.dev/v1/check` and `/v1/fix`. Proven live: a production-signed test key
+   (`qwl8j71lI61Eq4-B`) got 200, a tampered one 401, and after its id was put on the list the API
+   refused it 210 s later. That id stays revoked.
+
+Open: licence email. Every send is accepted with the recipient under `queued`, and no Pagetree
+message had reached `adam@algd.store` by 22:37 UTC (first send 18:12 UTC). The messages are stored
+at Cloudflare and DNS, DMARC, suppressions, quota and reputation check out. The leading lead is
+Cloudflare's "Network Performance Issues in Dallas and Amsterdam" incident (opened 18:25 UTC; the
+recipient's MX is Fastmail in Amsterdam); a Batchmark control from 18:31 UTC arrived at 21:18 UTC.
+Details, message ids and escalation text: `docs/EMAIL-DELIVERY.md`. No customer is affected:
+Stripe shows 0 checkout sessions on all four live payment links, and `/claim` shows a buyer's key
+regardless of email.
 
 ## Next actions (post-v0.1.1 / M2-M4)
 
@@ -144,7 +156,16 @@ licence has been sold yet) and a buyer's key is delivered on the post-payment `/
    The block-tagged levers are letter and roman-numeral list markers (`Lbl` coverage 0.822),
    `Caption` detection (36 expected leaves, 0 correct) and heading-tier compression (6 tiers
    emitted where publishers use 2–3).
-4. M4 desktop structure editor (Tauri).
+4. Hosted Batch overage — needs Adam's decision. The landing page, docs and terms say "£99/month
+   including 10,000 pages, plus £0.01 per additional page", but the only Stripe price is a flat
+   £99/month licensed price and the API counts no pages, so overage is never billed. Either approve
+   a live metered price (and the API then reports usage), or drop the overage line from the three
+   pages.
+5. Privacy page base block (`web/privacy/index.html`): it describes "operational records the
+   customer's team enters", "the database and media on an encrypted-at-rest volume" and "one session
+   cookie", none of which Pagetree has; it reads as another product's template. Legal text, so it
+   waits for Adam rather than being rewritten here.
+6. M4 desktop structure editor (Tauri).
 
 ## Open merges
 
