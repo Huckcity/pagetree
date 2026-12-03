@@ -148,7 +148,7 @@ async fn healthz_returns_200_and_zero_retention() {
     let health: HealthResponse = serde_json::from_slice(&body).expect("valid health json");
     assert!(health.ok);
     assert_eq!(health.service, "pagetree-api");
-    assert_eq!(health.version, "0.1.0");
+    assert_eq!(health.version, env!("CARGO_PKG_VERSION"));
     assert_eq!(health.mode, "test");
     assert_eq!(health.retention, "none");
     assert_eq!(health.max_upload_bytes, 25 * 1024 * 1024);

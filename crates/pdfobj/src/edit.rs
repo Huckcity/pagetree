@@ -1077,6 +1077,43 @@ fn derive_link_contents(doc: &Document, d: &Dict) -> String {
     "Link".to_string()
 }
 
+/// The text value of a rich-text entry (`/RC`, `/RV`): a text string or a text stream holding
+/// XHTML, reduced to its character data the way ISO 14289-2 8.9.2.3 compares it with
+/// `/Contents`. `None` when the entry is missing, unreadable or not well-formed XML.
+pub fn rich_text_value(doc: &Document, o: &Object) -> Option<String> {
+    let xml = match doc.resolve(o) {
+        Object::String(b) => crate::xmp::decode_text(b),
+        Object::Stream(st) => crate::text::decode_text_string(&crate::filters::decode_full(st)?),
+        _ => return None,
+    };
+    crate::text::xml_text_content(&xml)
+}
+
+/// Make a markup annotation's `/Contents` agree with its rich text `/RC` (ISO 14289-2 8.9.2.3):
+/// a non-empty rich text value becomes `/Contents`; an empty or unreadable one is removed, since
+/// `/Contents` must stay non-empty and the appearance stream still draws the annotation.
+fn reconcile_rich_text(doc: &mut Document, annot: ObjNum, ad: &Dict) {
+    let Some(rc) = ad.get("RC") else { return };
+    let text = rich_text_value(doc, rc);
+    let contents = ad
+        .get("Contents")
+        .and_then(|o| doc.resolve(o).as_string())
+        .map(crate::xmp::decode_text);
+    let Some(d) = doc.get_mut(annot).and_then(|o| o.as_dict_mut()) else {
+        return;
+    };
+    match text {
+        Some(t) if !t.is_empty() => {
+            if contents.as_deref() != Some(t.as_str()) {
+                d.set("Contents", Object::String(crate::xmp::encode_text(&t)));
+            }
+        }
+        _ => {
+            d.remove("RC");
+        }
+    }
+}
+
 fn derive_annot_contents(doc: &Document, d: &Dict) -> String {
     if let Some(subj) = non_empty_string_entry(doc, d, "Subj") {
         return subj;
@@ -1138,10 +1175,11 @@ pub fn repair_annotations_and_forms(doc: &mut Document) {
             pd.set("Tabs", Object::Name(b"S".to_vec()));
         }
         for annot in annots {
-            let Some(ad) = doc.get(annot).and_then(|o| o.as_dict()).cloned() else {
+            let Some(mut ad) = doc.get(annot).and_then(|o| o.as_dict()).cloned() else {
                 continue;
             };
-            let sub = ad.name("Subtype").unwrap_or(b"");
+            let sub = ad.name("Subtype").unwrap_or(b"").to_vec();
+            let sub = sub.as_slice();
             let flags = ad
                 .get("F")
                 .map(|o| doc.resolve(o))
@@ -1152,6 +1190,13 @@ pub fn repair_annotations_and_forms(doc: &mut Document) {
                     d.set("F", Object::Int(flags | 2));
                 }
                 continue;
+            }
+            // 8.9.2.3 applies to every markup annotation, hidden ones included.
+            if ad.get("RC").is_some() {
+                reconcile_rich_text(doc, annot, &ad);
+                if let Some(fresh) = doc.get(annot).and_then(|o| o.as_dict()).cloned() {
+                    ad = fresh;
+                }
             }
             if flags & 2 != 0 {
                 continue;
@@ -2303,6 +2348,57 @@ mod tests {
             d.set("Annots", Object::Array(vec![Object::Ref(annot_num)]));
         }
         (doc, page, annot_num)
+    }
+
+    fn page_with_free_text(rc: &[u8], contents: Option<&[u8]>) -> (Document, ObjNum) {
+        let mut doc = test_doc_with_content(b"BT /F1 12 Tf 72 700 Td (Hi) Tj ET");
+        let mut annot = Dict::new();
+        annot.set("Type", Object::Name(b"Annot".to_vec()));
+        annot.set("Subtype", Object::Name(b"FreeText".to_vec()));
+        annot.set("Subj", Object::String(b"FreeText".to_vec()));
+        annot.set(
+            "Rect",
+            Object::Array(vec![72.into(), 600.into(), 200.into(), 620.into()]),
+        );
+        annot.set("RC", Object::String(rc.to_vec()));
+        if let Some(c) = contents {
+            annot.set("Contents", Object::String(c.to_vec()));
+        }
+        let annot_num = doc.add(Object::Dict(annot));
+        let page = doc.pages()[0];
+        if let Some(d) = doc.get_mut(page).and_then(|o| o.as_dict_mut()) {
+            d.set("Annots", Object::Array(vec![Object::Ref(annot_num)]));
+        }
+        (doc, annot_num)
+    }
+
+    #[test]
+    fn markup_contents_follow_rich_text() {
+        // Empty rich text cannot match a non-empty /Contents, so it is dropped.
+        let (mut doc, a) = page_with_free_text(
+            br#"<?xml version="1.0"?><body xmlns="http://www.w3.org/1999/xhtml"><p><span></span></p></body>"#,
+            Some(b""),
+        );
+        repair_annotations_and_forms(&mut doc);
+        let d = doc.get(a).and_then(|o| o.as_dict()).unwrap();
+        assert!(d.get("RC").is_none());
+        assert_eq!(
+            d.get("Contents").and_then(|o| o.as_string()),
+            Some(b"FreeText".as_slice())
+        );
+
+        // Non-empty rich text becomes /Contents, character for character.
+        let (mut doc, a) = page_with_free_text(
+            br#"<body xmlns="http://www.w3.org/1999/xhtml"><p>Check &amp; sign</p><p>page 4</p></body>"#,
+            Some(b"Check and sign"),
+        );
+        repair_annotations_and_forms(&mut doc);
+        let d = doc.get(a).and_then(|o| o.as_dict()).unwrap();
+        assert!(d.get("RC").is_some());
+        assert_eq!(
+            d.get("Contents").and_then(|o| o.as_string()),
+            Some(b"Check & signpage 4".as_slice())
+        );
     }
 
     #[test]

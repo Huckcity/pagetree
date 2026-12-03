@@ -2688,6 +2688,31 @@ fn check_annotations_and_forms(
                 );
             }
 
+            // 8.9.2.3#2: a markup annotation's rich text and /Contents must say the same thing.
+            // Like veraPDF, compare /Contents with the joined text nodes of /RC; rich text that
+            // cannot be read is not judged here.
+            if MARKUP_ANNOTS.contains(&subtype.as_str())
+                && let Some(rc) = d.get("RC")
+                && let Some(contents) = d
+                    .get("Contents")
+                    .and_then(|o| doc.resolve(o).as_string())
+                    .map(pagetree_pdfobj::xmp::decode_text)
+                && let Some(rich) = pagetree_pdfobj::edit::rich_text_value(doc, rc)
+                && rich != contents
+            {
+                add_at(
+                    out,
+                    "ua2-annot-markup-rc",
+                    "ISO 14289-2 8.9.2.3",
+                    format!(
+                        "{subtype} markup annotation has /RC and /Contents with different text"
+                    ),
+                    true,
+                    Some(index as u32),
+                    a.as_ref(),
+                );
+            }
+
             // 8.9.2.4.16#1: Watermark in structure tree must be enclosed in Annot.
             if subtype == "Watermark"
                 && in_struct
