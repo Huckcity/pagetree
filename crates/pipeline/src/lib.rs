@@ -3,8 +3,8 @@
 use pagetree_core::Error;
 use pagetree_core::api::DocumentReader;
 use pagetree_core::ir::{
-    AltText, BlockKind, FormField, ImageBlock, Mcid, Options, Page, PageAnalysis, PageIndex,
-    Profile, Rect, Role, Rotation, StructChild, StructNode, StructureTree, TextRun,
+    AltText, BlockKind, FormField, ImageBlock, Mcid, ObjectId, Options, Page, PageAnalysis,
+    PageIndex, Profile, Rect, Role, Rotation, StructChild, StructNode, StructureTree, TextRun,
 };
 use pagetree_core::report::{Change, FixOutput, FixStats};
 use pagetree_pdfobj::document::Document;
@@ -12,7 +12,7 @@ use pagetree_pdfobj::edit::{self, McidSpec};
 use pagetree_pdfobj::object::{Dict, Object};
 use pagetree_pdfobj::read::read_structure;
 use pagetree_pdfobj::writer;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// A loaded document plus the contract-facing read API.
 pub struct PdfDoc {
@@ -202,6 +202,65 @@ fn max_node_id(node: &StructNode) -> u32 {
     best
 }
 
+/// Replace each maximal sequence of a node's MCID children that sit under one link annotation
+/// with a `Link` child holding those MCIDs and the annotation. Whitespace-only runs between two
+/// runs of the same link join it. An annotation can have only one structure parent, so a link
+/// whose text is split across blocks is wrapped where it first appears; the rest stays in place.
+fn wrap_links(
+    node: &mut StructNode,
+    link_of: &HashMap<Mcid, ObjectId>,
+    blank: &HashSet<Mcid>,
+    placed: &mut HashSet<ObjectId>,
+    next_id: &mut u32,
+) {
+    if matches!(
+        node.role,
+        Role::Link | Role::Figure | Role::Artifact | Role::Form
+    ) {
+        return;
+    }
+    let link = |c: &StructChild| match c {
+        StructChild::Mcid(m) => link_of.get(m).copied(),
+        _ => None,
+    };
+    let is_blank = |c: &StructChild| matches!(c, StructChild::Mcid(m) if blank.contains(m));
+    let mut children = std::mem::take(&mut node.children);
+    let mut out: Vec<StructChild> = Vec::with_capacity(children.len());
+    let mut i = 0;
+    while i < children.len() {
+        if let StructChild::Node(n) = &mut children[i] {
+            wrap_links(n, link_of, blank, placed, next_id);
+            out.push(std::mem::replace(&mut children[i], StructChild::Mcid(0)));
+            i += 1;
+            continue;
+        }
+        let Some(annot) = link(&children[i]).filter(|a| !placed.contains(a)) else {
+            out.push(children[i].clone());
+            i += 1;
+            continue;
+        };
+        // Extend over runs of this link and blanks, then give trailing blanks back.
+        let mut end = i + 1;
+        let mut last = i;
+        while end < children.len() {
+            if link(&children[end]) == Some(annot) {
+                last = end;
+            } else if !is_blank(&children[end]) {
+                break;
+            }
+            end += 1;
+        }
+        let mut wrapper = StructNode::new(*next_id, Role::Link);
+        *next_id += 1;
+        wrapper.children.extend(children[i..=last].iter().cloned());
+        wrapper.children.push(StructChild::Object(annot));
+        placed.insert(annot);
+        out.push(StructChild::Node(wrapper));
+        i = last + 1;
+    }
+    node.children = out;
+}
+
 /// Pull Artifact nodes out of the tree and return their MCIDs. Artifacts are content-level in
 /// PDF/UA: they must be marked in the content stream, not represented as structure elements.
 fn prune_artifacts(node: &mut StructNode, page: usize, out: &mut [HashSet<Mcid>]) {
@@ -286,11 +345,33 @@ pub fn fix(pdf: &[u8], opts: &Options) -> Result<FixOutput, Error> {
         }
     }
 
+    // Text under a link annotation goes in a `Link` element inside its block, with the
+    // annotation as an OBJR, so assistive technology reads the link with its own words.
+    let mut next_node_id = max_node_id(&tree.root) + 1;
+    for (page, child) in tree.root.children.iter_mut().enumerate() {
+        let (Some(runs), StructChild::Node(n)) = (page_runs.get(page), child) else {
+            continue;
+        };
+        let mut link_of: HashMap<Mcid, ObjectId> = HashMap::new();
+        let mut blank: HashSet<Mcid> = HashSet::new();
+        for r in runs {
+            let Some(m) = r.mcid else { continue };
+            if let Some(l) = r.link {
+                link_of.insert(m, l);
+            } else if r.text.trim().is_empty() {
+                blank.insert(m);
+            }
+        }
+        if !link_of.is_empty() {
+            let mut placed = HashSet::new();
+            wrap_links(n, &link_of, &blank, &mut placed, &mut next_node_id);
+        }
+    }
+
     // Classify page images into content Figures (with caption/fallback /Alt + CTM /BBox) vs
     // decorative Artifacts, allocating Figure MCIDs after each page's text MCIDs.
     let image_decisions =
         pagetree_alttext::classify_document_images(&page_images, &analyses, &page_boxes, opts);
-    let mut next_node_id = max_node_id(&tree.root) + 1;
     let mut image_specs_per_page: Vec<Vec<McidSpec>> = Vec::with_capacity(limit as usize);
     let mut figure_changes: Vec<Change> = Vec::new();
     let mut figures_tagged = 0u32;
@@ -633,5 +714,120 @@ mod tests {
         }
         walk(&tree.root, &mut found_alt);
         assert_eq!(found_alt.as_deref(), Some("Figure 1: Revenue by quarter"));
+    }
+
+    /// The fixture's page with one `/Link` annotation over `rect` added to it.
+    fn with_link(raw: &[u8], rect: [f64; 4]) -> (Vec<u8>, u32) {
+        let mut doc = PdfDoc::load(raw).expect("load").doc;
+        let page = doc.pages()[0];
+        let mut action = Dict::new();
+        action.set("S", Object::name("URI"));
+        action.set(
+            "URI",
+            Object::String(b"https://example.com/report".to_vec()),
+        );
+        let mut annot = Dict::new();
+        annot.set("Type", Object::name("Annot"));
+        annot.set("Subtype", Object::name("Link"));
+        annot.set(
+            "Rect",
+            Object::Array(rect.iter().map(|v| Object::Real(*v)).collect()),
+        );
+        annot.set("A", Object::Dict(action));
+        let annot_id = doc.add(Object::Dict(annot));
+        if let Some(d) = doc.get_mut(page).and_then(|o| o.as_dict_mut()) {
+            d.set("Annots", Object::Array(vec![Object::Ref(annot_id)]));
+        }
+        (writer::write(&doc, "1.7"), annot_id)
+    }
+
+    #[test]
+    fn link_text_is_tagged_inside_a_link_element_in_its_paragraph() {
+        // Helvetica 12: "Read the " is 52.0 pt wide and "full report" 50.0 pt, so the link
+        // covers x 124..174 on the baseline at y 700.
+        let content = b"BT /F1 12 Tf 72 700 Td (Read the ) Tj (full report) Tj \
+            ( for details.) Tj ET";
+        let (raw, _) = with_link(
+            &minimal_pdf_with_image(content),
+            [123.0, 695.0, 175.0, 712.0],
+        );
+        let out = fix(&raw, &Options::default()).expect("fix should succeed");
+        let parsed = PdfDoc::load(&out.pdf).expect("reparse");
+        let tree = parsed.structure().unwrap().expect("structure tree");
+        // The writer may renumber objects: find the annotation through the page.
+        let page = parsed.doc.pages()[0];
+        let annot = parsed
+            .doc
+            .get(page)
+            .and_then(|o| o.as_dict())
+            .and_then(|d| d.get("Annots"))
+            .and_then(|o| parsed.doc.resolve(o).as_array())
+            .and_then(|a| a.first())
+            .and_then(|o| o.as_ref())
+            .expect("page keeps its link");
+        fn find<'a>(n: &'a StructNode, role: &Role, out: &mut Vec<&'a StructNode>) {
+            if &n.role == role {
+                out.push(n);
+            }
+            for c in &n.children {
+                if let StructChild::Node(ch) = c {
+                    find(ch, role, out);
+                }
+            }
+        }
+        let mut links = Vec::new();
+        find(&tree.root, &Role::Link, &mut links);
+        assert_eq!(links.len(), 1, "one Link element: {tree:#?}");
+        let link = links[0];
+        assert!(
+            link.children
+                .iter()
+                .any(|c| matches!(c, StructChild::Mcid(_)))
+        );
+        // The structure reader skips OBJR kids, so read the written Link element directly.
+        let link_elem = parsed
+            .doc
+            .objects
+            .values()
+            .filter_map(|o| o.as_dict())
+            .find(|d| d.name("S") == Some(b"Link".as_slice()))
+            .expect("Link element written");
+        let kids = match link_elem.get("K") {
+            Some(Object::Array(a)) => a.clone(),
+            Some(other) => vec![other.clone()],
+            None => Vec::new(),
+        };
+        assert!(
+            kids.iter().any(|k| matches!(k, Object::Dict(d)
+                if d.name("Type") == Some(b"OBJR".as_slice())
+                    && d.get("Obj").and_then(|o| o.as_ref()) == Some(annot))),
+            "{kids:?}"
+        );
+        // The Link sits inside the paragraph that also holds the surrounding words.
+        let mut paras = Vec::new();
+        find(&tree.root, &Role::P, &mut paras);
+        let para = paras
+            .iter()
+            .find(|p| {
+                p.children
+                    .iter()
+                    .any(|c| matches!(c, StructChild::Node(n) if n.role == Role::Link))
+            })
+            .expect("a P holds the Link");
+        assert!(
+            para.children
+                .iter()
+                .filter(|c| matches!(c, StructChild::Mcid(_)))
+                .count()
+                >= 2
+        );
+        // The annotation points back into the ParentTree at the Link element.
+        let a = parsed
+            .doc
+            .get(annot)
+            .and_then(|o| o.as_dict())
+            .expect("annot kept");
+        assert!(a.get("StructParent").and_then(|o| o.as_i64()).is_some());
+        assert_eq!(out.after.errors().count(), 0, "{:#?}", out.after);
     }
 }

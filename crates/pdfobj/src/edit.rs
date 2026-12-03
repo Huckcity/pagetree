@@ -781,6 +781,10 @@ struct TreeWriter<'a> {
     table_headers: HashMap<ObjNum, Vec<Vec<ObjNum>>>,
     /// TD cells waiting for their table's header cells: (cell, table, column).
     table_cells: Vec<(ObjNum, ObjNum, usize)>,
+    /// Page object numbers by page index, for `/Pg` on OBJR kids.
+    page_objs: Vec<ObjNum>,
+    /// Link annotation -> the `Link` element that already holds it as an OBJR kid.
+    annot_elems: HashMap<ObjNum, ObjNum>,
 }
 
 impl TreeWriter<'_> {
@@ -865,7 +869,26 @@ impl TreeWriter<'_> {
                         *slot = this;
                     }
                 }
-                StructChild::Object(o) => kids.push(Object::Ref(*o)),
+                StructChild::Object(o) => {
+                    let is_link_annot = node.role == Role::Link
+                        && self
+                            .doc
+                            .get(*o)
+                            .and_then(|x| x.as_dict())
+                            .is_some_and(|a| a.name("Subtype") == Some(b"Link"));
+                    match self.page_objs.get(page as usize) {
+                        Some(&pg) if is_link_annot && !self.annot_elems.contains_key(o) => {
+                            let mut objr = Dict::new();
+                            objr.set("Type", Object::Name(b"OBJR".to_vec()));
+                            objr.set("Obj", Object::Ref(*o));
+                            objr.set("Pg", Object::Ref(pg));
+                            kids.push(Object::Dict(objr));
+                            self.annot_elems.insert(*o, this);
+                        }
+                        _ if is_link_annot => {}
+                        _ => kids.push(Object::Ref(*o)),
+                    }
+                }
             }
         }
         if !kids.is_empty() {
@@ -1373,6 +1396,8 @@ fn build_structure_tree_with_part(
         page_of_elem: Vec::new(),
         table_headers: HashMap::new(),
         table_cells: Vec::new(),
+        page_objs: pages.clone(),
+        annot_elems: HashMap::new(),
     };
     // One top-level element per page keeps the ParentTree unambiguous.
     let mut top: Vec<ObjNum> = Vec::new();
@@ -1394,6 +1419,7 @@ fn build_structure_tree_with_part(
             Object::Array(kids)
         })
         .collect();
+    let annot_elems = std::mem::take(&mut tw.annot_elems);
     let doc = tw.doc;
     // ParentTree number tree: Nums [pageIndex array ...], then one key per tagged annotation.
     let mut nums: Vec<Object> = Vec::new();
@@ -1410,6 +1436,16 @@ fn build_structure_tree_with_part(
             let Some(ad) = doc.get(annot).and_then(|o| o.as_dict()).cloned() else {
                 continue;
             };
+            // A link whose text was tagged already sits in its own `Link` element.
+            if let Some(&elem_num) = annot_elems.get(&annot) {
+                if let Some(a) = doc.get_mut(annot).and_then(|o| o.as_dict_mut()) {
+                    a.set("StructParent", Object::Int(next_key));
+                }
+                nums.push(Object::Int(next_key));
+                nums.push(Object::Ref(elem_num));
+                next_key += 1;
+                continue;
+            }
             let flags = ad
                 .get("F")
                 .map(|o| doc.resolve(o))

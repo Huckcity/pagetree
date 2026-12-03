@@ -276,6 +276,7 @@ mod tests {
                     advance: bbox.width(),
                     source_index: id,
                     source_count: 1,
+                    link: None,
                 }],
             }],
             images: Vec::new(),

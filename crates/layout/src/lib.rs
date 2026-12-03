@@ -2111,6 +2111,7 @@ mod tests {
             advance: width,
             source_index: source,
             source_count: 1,
+            link: None,
         }
     }
 

@@ -946,6 +946,7 @@ mod tests {
             advance: 40.0,
             source_index: mcid,
             source_count: 1,
+            link: None,
         }
     }
 

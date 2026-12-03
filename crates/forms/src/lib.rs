@@ -336,6 +336,7 @@ mod tests {
             advance: x1 - x0,
             source_index: 0,
             source_count: 1,
+            link: None,
         }
     }
 

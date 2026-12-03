@@ -729,6 +729,7 @@ pub fn extract(doc: &Document, page_index: u32) -> Result<Vec<TextRun>, Error> {
         return Err(Error::State(format!("page {page_index} is not a dict")));
     };
     let fonts = font_map(doc, page);
+    let links = link_areas(doc, page);
     let raw = pagetree_pdfobj::edit::page_content(doc, page_index).map_err(|e| Error::Parse {
         offset: 0,
         message: e.to_string(),
@@ -745,6 +746,7 @@ pub fn extract(doc: &Document, page_index: u32) -> Result<Vec<TextRun>, Error> {
     let mut run_size = 0.0f64;
     let mut run_baseline = 0.0f64;
     let mut last_end_x = 0.0f64;
+    let mut run_link: Option<u32> = None;
     for op in &ops {
         match op.op.as_slice() {
             b"q" => {
@@ -902,6 +904,9 @@ pub fn extract(doc: &Document, page_index: u32) -> Result<Vec<TextRun>, Error> {
                 y.max(vis_end_y) + size * 0.8,
             )
         };
+        // Whitespace-only text never decides a link: it joins whatever run it extends.
+        let blank = text.trim().is_empty();
+        let link = if blank { None } else { link_at(&links, &bbox) };
         let dx = x - last_end_x;
         let prev_bare_marker = runs.last().is_some_and(|r| is_bare_marker_text(&r.text));
         let continues = run_open
@@ -911,7 +916,8 @@ pub fn extract(doc: &Document, page_index: u32) -> Result<Vec<TextRun>, Error> {
             && (y - run_baseline).abs() <= 0.2 * size
             && dx >= -0.25 * size
             && dx <= 0.45 * size
-            && !(prev_bare_marker && dx > 0.12 * size && !text.trim().is_empty());
+            && !(prev_bare_marker && dx > 0.12 * size && !text.trim().is_empty())
+            && (blank || link == run_link);
         if continues && let Some(run) = runs.last_mut() {
             if dx > 0.15 * size
                 && !run.text.is_empty()
@@ -940,7 +946,9 @@ pub fn extract(doc: &Document, page_index: u32) -> Result<Vec<TextRun>, Error> {
                 advance,
                 source_index: ordinal,
                 source_count: 1,
+                link,
             });
+            run_link = link;
             run_font = gs.font_name.clone();
             run_size = size;
             run_baseline = y;
@@ -950,6 +958,99 @@ pub fn extract(doc: &Document, page_index: u32) -> Result<Vec<TextRun>, Error> {
         tm = tm_next;
     }
     Ok(runs)
+}
+
+/// One clickable area of a `/Link` annotation in page user space.
+struct LinkArea {
+    annot: u32,
+    rect: Rect,
+}
+
+/// The clickable areas of the page's visible, indirect `/Link` annotations: one per
+/// `/QuadPoints` quadrilateral when present (a link that wraps across lines), else its `/Rect`.
+fn link_areas(doc: &Document, page: &Dict) -> Vec<LinkArea> {
+    let Some(annots) = page.get("Annots").and_then(|o| doc.resolve(o).as_array()) else {
+        return Vec::new();
+    };
+    let nums = |o: Option<&Object>| -> Vec<f64> {
+        o.and_then(|o| doc.resolve(o).as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| doc.resolve(v).as_f64())
+                    .filter(|v| v.is_finite())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let mut out = Vec::new();
+    for item in annots.iter().take(4096) {
+        let Some(num) = item.as_ref() else { continue };
+        let Some(a) = doc.get(num).and_then(|o| o.as_dict()) else {
+            continue;
+        };
+        if a.name("Subtype") != Some(b"Link") {
+            continue;
+        }
+        let flags = a
+            .get("F")
+            .and_then(|o| doc.resolve(o).as_i64())
+            .unwrap_or(0);
+        if flags & 2 != 0 {
+            continue;
+        }
+        let quads = nums(a.get("QuadPoints"));
+        let before = out.len();
+        if quads.len() >= 8 && quads.len() % 8 == 0 {
+            for q in quads.as_chunks::<8>().0.iter().take(256) {
+                let xs = [q[0], q[2], q[4], q[6]];
+                let ys = [q[1], q[3], q[5], q[7]];
+                let rect = Rect::new(
+                    xs.iter().copied().fold(f64::INFINITY, f64::min),
+                    ys.iter().copied().fold(f64::INFINITY, f64::min),
+                    xs.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+                    ys.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+                );
+                if rect.area() > 0.0 {
+                    out.push(LinkArea { annot: num, rect });
+                }
+            }
+        }
+        if out.len() == before {
+            let r = nums(a.get("Rect"));
+            if r.len() == 4 {
+                let rect = Rect::new(
+                    r[0].min(r[2]),
+                    r[1].min(r[3]),
+                    r[0].max(r[2]),
+                    r[1].max(r[3]),
+                );
+                if rect.area() > 0.0 {
+                    out.push(LinkArea { annot: num, rect });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The link whose area holds the centre of `bbox`; the smallest area wins when links overlap.
+fn link_at(links: &[LinkArea], bbox: &Rect) -> Option<u32> {
+    if links.is_empty() {
+        return None;
+    }
+    let cx = (bbox.x0 + bbox.x1) / 2.0;
+    let cy = (bbox.y0 + bbox.y1) / 2.0;
+    const SLACK: f64 = 1.0;
+    links
+        .iter()
+        .filter(|l| {
+            cx >= l.rect.x0 - SLACK
+                && cx <= l.rect.x1 + SLACK
+                && cy >= l.rect.y0 - SLACK
+                && cy <= l.rect.y1 + SLACK
+        })
+        .min_by(|a, b| a.rect.area().total_cmp(&b.rect.area()))
+        .map(|l| l.annot)
 }
 
 /// Transform the image unit square `[0,0]..[1,1]` through `ctm` to user space.

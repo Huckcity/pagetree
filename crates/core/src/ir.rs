@@ -100,6 +100,9 @@ pub struct TextRun {
     /// Number of consecutive text-showing operations coalesced into this run. One marked-content
     /// sequence (one MCID) covers all of them.
     pub source_count: u32,
+    /// The `/Link` annotation whose area holds this run, when the page has one. A run never spans
+    /// a link boundary, so a rebuild can place the run inside that link's `Link` element.
+    pub link: Option<ObjectId>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -142,6 +145,7 @@ pub enum Role {
     Quote,
     Note,
     Reference,
+    Link,
     Artifact,
     Other(String),
 }
@@ -204,6 +208,7 @@ impl Role {
             Role::Quote => "Quote",
             Role::Note => "Note",
             Role::Reference => "Reference",
+            Role::Link => "Link",
             Role::Artifact => "Artifact",
             Role::Other(name) => name,
         }
@@ -241,6 +246,7 @@ impl Role {
             "Quote" => Role::Quote,
             "Note" => Role::Note,
             "Reference" => Role::Reference,
+            "Link" => Role::Link,
             "Artifact" => Role::Artifact,
             other => Role::Other(other.to_string()),
         }
