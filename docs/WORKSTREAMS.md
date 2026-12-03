@@ -12,14 +12,14 @@ agent's report.
 | Stream | Owns | Current work | Last judged |
 |---|---|---|---|
 | **WS0 orchestrator** | `crates/core`, `crates/pipeline`, `crates/bench-tools`, `bench/`, `docs/`, `fuzz/`, integration | Checkpoint 6 complete: Wave 3 merged (`alttext`, `wasm`, batch/SARIF CLI, UA-2 verify+authoring, layout/CTM, 5 fuzz targets) and fresh-clone verified | J1 regress 0, VP errors 0, J3 1.000000, J4 100%, J6 100% (416/416); fuzz 2.34M runs, 0 crashes |
-| **WS1 pdfobj** | `crates/pdfobj` | Wave 3 merged (`11e3af0`, `ea2a62e`): CJK CFF FD offset recovery, PDF/UA-2 authoring & namespaces, Figure MCID + `/BBox` injection, raw `/Contents`/`/Alt` sync | J6 100% (416/416), J8 rebuilt real UA-1 PASS **100.0% (376/376)**; UA-2 synth 20/20, real-35 33/35 |
+| **WS1 pdfobj** | `crates/pdfobj` | Wave 3/4 merged (`11e3af0`, `ea2a62e`, `22944c6`): CJK CFF FD recovery, PDF/UA-2 authoring & namespaces, Figure MCID/`/BBox`, Popup exclusion, PUA FormXObj ActualText | J6 100% (416/416), J8 rebuilt real UA-1 PASS **100.0% (376/376)**; UA-2 synth 20/20, real-35 **35/35 (100%)** |
 | **WS2 pdftext/layout** | `crates/pdftext`, `crates/layout` | Wave 3 merged (`b2d2d66`): `page_crop_box`, `analyze_page` crop/bleed artifacting, real CTM `extract_images`, tight 2-col gutters & sidebar ordering, bold subheadings | J5 100%/100% (N=20), J8 strict 41.0% (N=152), real-tagged 38.6% (N=376), universities 40.8% |
 | **WS3 structgen** | `crates/structgen` | Wave 3 merged (`b2d2d66`): artifact-excluded page bounds, symmetric-indent `BlockQuote` | J8 fixtures **88.8% / 78.9% exact (N=19)**, rebuilt all UA-1 PASS **100.0% (395/395)** |
 | **WS4 forms** | `crates/forms` | Wave 2 landed (`e02707d`, `ebeab7d`): `FormEngine` + nearby-label `/TU` tooltip inference wired into `pipeline` | 0 form-clause failures on 376 rebuilt real docs |
 | **WS5 verify** | `crates/verify` | Wave 3 merged (`582a0aa`, `48574e8`, `eeec42d`): full ISO 14289-1 & ISO 14289-2:2024 validators, wasm32 portability, deterministic `fuzz_stress` | J1 UA-1 **100.0% (297/297; FP=0, FN=0)**; J2 UA-2 **100.0% (138/138; FP=0, FN=0)** |
-| **WS6 surfaces** | `crates/cli`, `crates/wasm`, `crates/api` | Wave 3 landed (`4327dc2`, `48574e8`): CLI `batch`/`batch-check`/`--sarif`/`--profile ua1\|ua2`; `crates/wasm` browser checker; `crates/api` next | CLI 418 p/s (1c synth), 410 p/s (8c real 10k p); WASM **381 KB gzip** (≤6 MB), UA-1/2 parity |
+| **WS6 surfaces** | `crates/cli`, `crates/wasm`, `crates/api` | Wave 4 live: CLI + Ed25519 `licence verify`, GitHub Action (`action.yml`), `crates/wasm` (384 KB gzip), `crates/api` live on Fly (`https://api.pagetree.dev`) | CLI 418 p/s (1c), 410 p/s (8c 10k p), 282 MB RSS (2000p); API 12/12 tests, p95 9.94 ms/p |
 | **WS7 alttext** | `crates/alttext` | Wave 3 landed (`4327dc2`, `04beddf`): decorative/logo/background vs Figure classifier + adjacent caption `/Alt` wired into `pipeline` | 3 unit + 1 pipeline integration tests green; 376/376 rebuilt real docs pass veraPDF UA-1 |
-| **WS8 app** | `app/` | Wave 4: report UI, structure editor, batch dashboard, billing (after API & approval) | — |
+| **WS8 app** | `web/`, `site/` | Wave 4 live at `https://pagetree.dev` (Cloudflare Worker, WASM checker, docs/reproduce/migrate/legal, live Stripe + Ed25519 `PGT1` keys) | 8/8 Worker tests, 0 copy-lint findings, 23/23 WCAG pass, sandbox 4242 E2E + live WASM PASS |
 
 ## Wave plan
 

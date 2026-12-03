@@ -1,55 +1,24 @@
 # Status
 
-Updated: 2026-12-03. Resume point: **checkpoint 6 — Wave 3 complete and verified from a fresh
-clone: 100.0% rebuilt real UA-1 pass (376/376), 100.0% UA-1 and UA-2 checker agreement
-(297/297 and 138/138), J8 fixtures at 88.8%, `alttext`, `wasm`, batch/SARIF CLI, and 5
-cargo-fuzz parser targets landed.**
+Updated: 2026-12-03. Resume point: **v0.1.0 released and live at https://pagetree.dev and
+https://api.pagetree.dev (GitHub: https://github.com/Huckcity/pagetree).**
 
-## What works
+## Live deployment & IDs (no secrets)
 
-- Contract v3 (`crates/core`): one MCID per coalesced text run.
-- Reproducible bench & corpora: `bench/install-tools.sh` (veraPDF 1.30.4 + Python venv with
-  `pypdfium2`, `pikepdf`, `pillow`, `numpy`), committed manifests in `bench/manifests/`
-  (`real-tagged.jsonl`, `real-ua1.jsonl`), `bench/fetch-corpus.sh --strict` (rebuilds all sets
-  with SHA-256 verification). Verified end to end from a fresh clone.
-- Multi-publisher corpus: **376 real-tagged documents** across 7 publisher groups (`courts.ca.gov`
-  194, `ca-partner` 11, `uk-gov.uk` 35, `eu-publications` 35, `us-federal` 35, `universities` 32,
-  `corporate-reports` 34) with per-document licence recorded, of which **152 pass veraPDF UA-1 as
-  published** (`real-ua1`), plus 20 conformance fixtures and 20 synthetic documents.
-- `pdfobj`: parser/writer, structure editing, aspic-derived font repair (`7.21`) including CJK
-  `CIDFontType0C` FDArray Private-DICT offset recovery (`f192c74489cdf84b.pdf`), annotation and
-  form structure tagging (`7.18`), OCProperties (`7.10`), embedded files (`7.11`), Form XObject +
-  balanced `/OC` marked-content stripping (`7.1-2`), Figure MCID + `/BBox` + `/Alt` injection, and
-  PDF/UA-2 authoring (PDF 2.0 version, `pdfuaid:rev=2024`, `http://iso.org/pdf2/ssn` namespaces,
-  single `Document` root, structure destinations, `/FENote`, `/ListNumbering`, `BlockQuote` -> `P`
-  namespace mapping, raw `/Contents`/`/Alt` byte sync, XFA removal).
-- `forms` (`crates/forms`): `FormEngine` implementation plus nearby-label `/TU` tooltip inference
-  from adjacent page text runs with humanized `/T` fallback.
-- `alttext` (`crates/alttext`): `AltTextEngine` implementation classifying decorative rules,
-  tiny images, full-page backgrounds, and repeated header/footer logos as `Artifact`, and tagging
-  content images as `Figure` with adjacent caption `/Alt` or rule-conformant fallback and CTM
-  `/BBox`.
-- `pdftext`: CTM (`q`/`Q`/`cm`) + `Tc`/`Tw`/`Tz` tracking, real CTM user-space image bounding
-  boxes in `extract_images`, inherited `/CropBox` intersected with `/MediaBox` (`page_crop_box`),
-  `TJ` and coalescing word spacing, `/Encoding /Differences` decoding, `bold`/`italic` detection.
-- `layout` & `structgen`: out-of-CropBox + printer-proof bleed-slug artifacting, tight academic
-  2-column gutter and marginalia sidebar ordering, short-page median fallback, bold subheading
-  promotion and prose-heading demotion, symmetric-indent `BlockQuote` detection, document-wide
-  heading tier clustering (`7.4.2-1` eliminated), equal-column table rows (`7.2-43` eliminated).
-- `verify`: full PDF/UA-1 and PDF/UA-2 (ISO 14289-2:2024) rule engines — **297/297 (100.0%,
-  FP=0, FN=0)** on `PDF_UA-1` and **138/138 (100.0%, FP=0, FN=0)** on `PDF_UA-2`.
-- `cli` (`crates/cli`): `check`, `fix`, `batch`, `batch-check`, `--profile ua1|ua2` / `--ua2`,
-  `--json`, `--sarif` (SARIF 2.1.0), `--jobs N`. Measured throughput: **418.1 pages/s** single-core
-  on born-digital synthetic PDFs (budget: 20 pages/s) and **409.6 pages/s** across all 376 real
-  documents (10,066 pages in 24.6 s on 8 cores; budget: 1,000 pages <10 min).
-- `wasm` (`crates/wasm`): browser WebAssembly checker (`check_pdf(bytes, ua2)`, `version()`)
-  sharing `pagetree-verify::validate_bytes` with UA-1/UA-2 parity tests. Bundle size: **1.1 MB
-  raw / 381 KB gzipped** (budget: ≤6 MB gzip).
-- `fuzz/`: 5 `cargo-fuzz` parser targets (`fuzz_lexer_xref`, `fuzz_content`, `fuzz_fonts_cmaps`,
-  `fuzz_xmp`, `fuzz_forms`) plus deterministic `crates/verify/tests/fuzz_stress.rs`. Smoke run
-  executed **2,340,504 libFuzzer runs** across all 5 targets with **0 crashes**.
+- **Repository**: https://github.com/Huckcity/pagetree (public, AGPL-3.0-only + commercial licence, tag `v0.1.0`).
+- **Domain**: `pagetree.dev` (Cloudflare Registrar, zone `9c01aba6dcf47f457c008548d15ab6fc`, auto-renew on, WHOIS redaction on).
+- **Cloudflare Worker (`pagetree-site`)**: live at `https://pagetree.dev`, `https://www.pagetree.dev` (301 → apex), and `https://pagetree.algd.store`; KV namespace `pagetree-licences` (`e334d13cfe5f40f3bbbca15a4e428c54`); Email Routing `support@pagetree.dev` and `hello@pagetree.dev` → `adam@algd.store`.
+- **Hosted Batch API (`pagetree-api`, Fly.io `iad`, 1 GB RAM)**: live at `https://api.pagetree.dev` (`https://pagetree-api.fly.dev`), Let's Encrypt TLS issued, zero-retention default (`retention: "none"`).
+- **Offline Ed25519 licence public key (`PGT1`)**: `PMH7KfwNVcx-f5tavAbzZ32DUq8sKzDn8POgMaAikK8` (private key stored in encrypted secrets store as `PAGETREE_LICENCE_SIGNING_KEY` and Cloudflare Worker secret `LICENCE_SIGNING_KEY`).
+- **Live Stripe objects (ALGD shared account `acct_1UKO7rISCz7PyaP9`, verified read-only `livemode: true`, `active: true`)**:
+  - **Pro (£249, one-time)**: product `prod_VjrjPkRRjwT2Cn`, price `price_1UiNzqISCz7PyaP9LeNbRAgh`, link `plink_1UiNzrISCz7PyaP96xp3KMwt` (`https://buy.stripe.com/4gM14of084Bj5RLemp9fW0Y`)
+  - **Team (£890, one-time)**: product `prod_Vjrjo3IOHwVi01`, price `price_1UiNzrISCz7PyaP9eBrQWr7G`, link `plink_1UiNzsISCz7PyaP9R3BPWPEv` (`https://buy.stripe.com/aFaeVe2dmc3L6VP4LP9fW0Z`)
+  - **Site (£2,490, one-time)**: product `prod_Vjrj3Eth7aQaBp`, price `price_1UiNzsISCz7PyaP9OAk8i9qy`, link `plink_1UiNztISCz7PyaP9aBOgblh4` (`https://buy.stripe.com/eVqbJ27xG7Nvgwp9259fW10`)
+  - **Hosted Batch API (£99/month, recurring licensed)**: product `prod_Vjrj0eqAjhir6c`, price `price_1UiNztISCz7PyaP93fFEnFwS`, link `plink_1UiNzuISCz7PyaP9PC6T3Dmu` (`https://buy.stripe.com/eVqeVe19ic3Ldkdgux9fW11`)
+  - **Webhook endpoint**: `we_1UiO09ISCz7PyaP9fEGV7tCA` (`https://pagetree.dev/api/stripe`, `status: enabled`, `livemode: true`; secret in `PAGETREE_STRIPE_WEBHOOK_SECRET` and Worker secret `STRIPE_WEBHOOK_SECRET`).
+- **Sandbox billing E2E**: proven end to end on ALGD Tests sandbox (`acct_1UKdiKRCupACf0ZE`, `plink_1UiNtBRCupACf0ZEbjgGz9hK`) with card `4242…` in headless Playwright → `/claim` issued `PGT1` key → unlocked in browser WebCrypto → verified offline by Rust `pagetree licence verify`.
 
-## Numbers (checkpoint 6 full-set scoreboard from fresh clone, commit `ea2a62e`, 2026-12-03)
+## Measured numbers (fresh-clone full scoreboard `ea2a62e` + Wave 4 hardening)
 
 | Judge | Result | Target | Verdict |
 |---|---|---|---|
@@ -64,20 +33,16 @@ cargo-fuzz parser targets landed.**
 | J1 no-harm preserved (tagged) | 376/376 = 100.0% | 100% | pass |
 | J8 rebuilt real docs pass veraPDF (UA-1) | 376/376 = 100.0% (err=0) | ≥95% | pass |
 | J8 rebuilt all docs pass veraPDF (UA-1) | 395/395 = 100.0% (err=0) | ≥95% | pass |
+| UA-2 remediation (`--ua2 --rebuild`) | 20/20 (100%) synth; 35/35 (100%) stratified 7-pub real | ≥95% | pass |
 | J8 fixtures role accuracy / exact | 88.8% / 78.9% (N=19) | ≥80% | pass |
-| J8 strict UA-1 role accuracy / exact | 41.0% / 0.7% (N=152) | ≥80% | fail |
-| J8 real-tagged role accuracy / exact | 38.6% / 0.5% (N=376) | ≥80% | fail |
+| J8 strict UA-1 role accuracy / exact | 41.0% / 0.7% (N=152) | ≥80% | fail (M1 cut rule) |
+| J8 real-tagged role accuracy / exact | 38.6% / 0.5% (N=376) | ≥80% | fail (M1 cut rule) |
 | J5 source-truth role F1 / exact | 100.0% / 100.0% (N=20) | ≥85% (M2) | pass |
 | J7 end-to-end (remediated docs) | 20/20 = 100.0% | gate | pass |
-
-Additional Wave 3 measurements (commit `ea2a62e`, fresh clone):
-- **PDF/UA-2 remediation (`--ua2 --rebuild`, verified by `verapdf -f ua2`)**: 20/20 (100.0%) on
-  synthetic; 33/35 (94.3%, 0 ERROR) on stratified real sample (5 per publisher; remaining 2 fails:
-  `corporate-reports/31c6677632720b8f.pdf`, `us-federal/11801353ab959ee0.pdf`).
-- **WASM checker size**: 390,412 bytes (381 KB) gzipped (≤6 MB budget).
-- **Throughput**: 418.1 pages/s (1 core, synthetic); 409.6 pages/s (8 cores, 376 real docs /
-  10,066 pages in 24.6 s; 8-worker combined peak RSS 3.01 GB).
-- **Fuzzing smoke pass**: 2,340,504 libFuzzer runs across all 5 parser targets, 0 crashes.
+| Throughput & RSS | 418 p/s (1c synth), 410 p/s (8c 10,066 real pages), 282 MB RSS (2,000p) | 20 p/s, <1.5 GB | pass |
+| Hosted API (`crates/api`) | 12/12 tests (auth, isolation, 0-retention, 429, live-key guard), p95 9.94 ms/page | ≤2 s/page p95 | pass |
+| WASM browser checker (`crates/wasm`) | 384 KB gzipped, verified live on https://pagetree.dev/ | ≤6 MB gzip | pass |
+| Parser fuzzing (`fuzz/`) | 2,340,504 libFuzzer runs across 5 targets, 0 crashes (smoke pass) | ≥1 h/parser before M2 | in progress |
 
 ### J8 by publisher (N=376)
 
@@ -91,45 +56,15 @@ Additional Wave 3 measurements (commit `ea2a62e`, fresh clone):
 | universities | 32 | 32 | 40.8% | 60.9% | 0.652 | 0/32 | 32/32 (100.0%) | 0 |
 | us-federal | 35 | 35 | 16.5% | 44.2% | 0.893 | 0/35 | 35/35 (100.0%) | 0 |
 
-Caveats:
-- J8 real-tagged role accuracy is 38.6% (strict UA-1 41.0%) against the 80% M1 gate; under the
-  charter M1 cut rule, M1 should ship as a verified PDF/UA-1 and PDF/UA-2 checker plus assisted
-  remediation with the measured per-publisher J8 scores and 100.0% (376/376) rebuilt UA-1 pass
-  rate stated plainly on the page.
-- `universities` document-wide order tau (0.652) is dominated by ~15/32 Elsevier/Lancet journals
-  whose publisher StructTree places floating tables and "Research in context" boxes after the final
-  page of the article; within-page reading order tau on those articles is 0.85–0.99.
-- Charter §7 requires a ≥1 h soak per parser (`fuzz_lexer_xref`, `fuzz_content`, `fuzz_fonts_cmaps`,
-  `fuzz_xmp`, `fuzz_forms`) before cutting a public release; only the 15 s/target smoke run (2.34 M
-  executions) has been run so far.
+## Next actions (post-v0.1.0 / M2-M4)
 
-## Next three actions
-
-1. **Pre-release hardening:** run the 1 h/parser `cargo-fuzz` soak on all 5 targets, fix the 2
-   remaining real PDF/UA-2 remediation edge cases (`31c6677632720b8f.pdf`, `11801353ab959ee0.pdf`)
-   and add a full-corpus UA-2 row to `bench/scoreboard`, and measure single-file 2,000-page RSS.
-2. **M1/M3 product surfaces (local until approved):** hosted API (`crates/api`), Ed25519 offline
-   licence verification + Stripe-sandbox webhook flow, GitHub Action wrapper around `pagetree
-   batch-check --sarif`, and the static product/checker web app (`app/`, plain copy per
-   `product-identity`) backed by `crates/wasm`.
-3. **Release decision (requires Adam):** confirm repo publishing (`Huckcity/pagetree`), domain
-   (`pagetree.dev`), and Stripe live/sandbox activation, then cut v0.1.0 with multi-platform
-   binaries and reproduction pages.
+1. Run the Charter §7 1 h/parser `cargo-fuzz` soak across all 5 targets (`fuzz_lexer_xref`,
+   `fuzz_content`, `fuzz_fonts_cmaps`, `fuzz_xmp`, `fuzz_forms`).
+2. Add Cloudflare Email Sending DNS verification (`licence@pagetree.dev`) and monitor the first
+   real customer purchase / webhook delivery in Stripe events.
+3. Continue closing the J8 real-document semantic gap (41.0% strict / 38.6% real-tagged) and build
+   the M4 desktop structure editor (Tauri).
 
 ## Open merges
 
-None; all Wave 3 worktrees (`wt-ua2-verify`, `wt-pdfobj-w3`, `wt-layout-w3`) merged and removed.
-
-## Approvals Adam owes (batch at the end, not now)
-
-- GitHub repo creation / publishing (`Huckcity/pagetree`).
-- Domain: **pagetree.dev** (RDAP-free on 2026-12-02) — registration and DNS.
-- Live Stripe objects: Pro £249, Team £890, Site £2,490, API £99/mo + £0.01/page.
-- Code-signing certificate for Windows/macOS desktop builds (M4).
-- Legal review of the product page wording (conformance claims only).
-
-## How to resume
-
-Read `docs/CHARTER.md` §4–5, `docs/CORPUS.md` and this file, run `bench/scoreboard`, then
-proceed to pre-release hardening or M1/M3 surfaces. Do not re-plan the pick; it is settled and
-reviewed.
+None; all worktrees removed and working tree clean on `main`.

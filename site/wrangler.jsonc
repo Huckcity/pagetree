@@ -23,17 +23,16 @@
       "allowed_sender_addresses": ["licence@pagetree.dev", "licence@pagetree.algd.store"]
     }
   ],
-  // Provisioned KV namespace id goes here before deployment.
   "kv_namespaces": [
-    { "binding": "LICENCES", "id": "00000000000000000000000000000000" }
+    { "binding": "LICENCES", "id": "e334d13cfe5f40f3bbbca15a4e428c54" }
   ],
-  // LIVEMODE remains false until Stripe live objects are approved and provisioned.
+  // Live on the ALGD shared Stripe account (acct_1UKO7rISCz7PyaP9).
   // LICENCE_SIGNING_KEY and STRIPE_WEBHOOK_SECRET are Worker secrets.
   "vars": {
-    "LIVEMODE": "false",
+    "LIVEMODE": "true",
     "STRIPE_ACCOUNT": "acct_1UKO7rISCz7PyaP9",
-    "PAYMENT_LINKS": "{}",
-    "PAYMENT_LINK_URLS": "{}",
+    "PAYMENT_LINKS": "{\"plink_1UiNzrISCz7PyaP96xp3KMwt\":\"pro\",\"plink_1UiNzsISCz7PyaP9R3BPWPEv\":\"team\",\"plink_1UiNztISCz7PyaP9aBOgblh4\":\"site\",\"plink_1UiNzuISCz7PyaP9PC6T3Dmu\":\"api\"}",
+    "PAYMENT_LINK_URLS": "{\"pro\":\"https://buy.stripe.com/4gM14of084Bj5RLemp9fW0Y\",\"team\":\"https://buy.stripe.com/aFaeVe2dmc3L6VP4LP9fW0Z\",\"site\":\"https://buy.stripe.com/eVqbJ27xG7Nvgwp9259fW10\",\"api\":\"https://buy.stripe.com/eVqeVe19ic3Ldkdgux9fW11\"}",
     "LICENCE_PUBLIC_KEY": "PMH7KfwNVcx-f5tavAbzZ32DUq8sKzDn8POgMaAikK8"
   },
   "secrets_store_secrets": [
