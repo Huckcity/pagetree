@@ -139,7 +139,7 @@ gzip -c site/public/pkg/pagetree_wasm_bg.wasm | wc -c</pre>
   </div>
 
   <div class="callout">
-    <p><strong>Additional measurements:</strong> PDF/UA-2 remediation passes 20/20 (100%) on synthetic documents and 36/36 (100%, 0 errors) on a real sample of five documents per publisher plus one link-heavy federal report. Parser fuzzing executed 7,052,737 libFuzzer runs across 5 parser targets, one hour per target, with 0 crashes. The browser WebAssembly module is 386 KB gzipped. On the first release, single-core throughput measured 418.1 pages/s (synthetic), 8-core real-corpus throughput measured 409.6 pages/s (10,066 pages in 24.6 s), and single-file 2,000-page remediation used 282 MB peak RSS.</p>
+    <p><strong>Additional measurements:</strong> PDF/UA-2 remediation passes 20/20 (100%) on synthetic documents and 36/36 (100%, 0 errors) on a real sample of five documents per publisher plus one link-heavy federal report. Parser fuzzing executed 5,583,744 libFuzzer runs across 5 parser targets, one hour per target, with 0 crashes. The browser WebAssembly module is 386 KB gzipped. Single-core throughput measures 437 pages/s (synthetic), 8-core real-corpus throughput measures 562 pages/s (10,066 pages in 17.9 s), and single-file 2,000-page remediation uses 287 MB peak RSS.</p>
   </div>
 </section>
 </main>

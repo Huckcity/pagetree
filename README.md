@@ -20,7 +20,7 @@ Every number in this README comes from a fresh-clone run of `bench/scoreboard --
 | Synthetic source-truth structure F1 / exact (J5) | **100.0% / 100.0%** (N=20) | ≥85% |
 | Fixture structure role accuracy / exact (J8) | **90.1% / 78.9%** (N=19) | ≥80% |
 | Real publisher structure role accuracy (J8, assisted remediation) | **43.3%** strict UA-1 (N=152), **40.8%** real-tagged (N=376) | ≥80% |
-| Throughput & memory | **418 pages/s** (1 core, synthetic), **410 pages/s** (8 cores, 10,066 real pages in 24.6 s), **282 MB RSS** on a 2,000-page PDF | 20 p/s, <1.5 GB |
+| Throughput & memory | **437 pages/s** (1 core, synthetic), **562 pages/s** (8 cores, 10,066 real pages in 17.9 s), **287 MB RSS** on a 2,000-page PDF | 20 p/s, <1.5 GB |
 | Browser WebAssembly checker (`crates/wasm`) | **386 KB gzipped** | ≤6 MB |
 
 Semantic remediation on complex real-world layouts is assisted: machine conformance to PDF/UA-1 passes on 376/376 real publications while preserving pixels and text, and human review of complex semantic roles remains advisable. See `docs/SCOREBOARD.md` for the per-publisher breakdown across `courts.ca.gov`, `uk-gov.uk`, `eu-publications`, `us-federal`, `universities`, `corporate-reports`, and `ca-partner`.

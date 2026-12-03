@@ -6,7 +6,7 @@ https://api.pagetree.dev (GitHub: https://github.com/Huckcity/pagetree).**
 ## Live deployment & IDs (no secrets)
 
 - **Repository**: https://github.com/Huckcity/pagetree (public, AGPL-3.0-only + commercial licence, tags `v0.1.0` and `v0.1.1`).
-- **Release v0.1.1** (2026-12-03, commit `6d387d5`): https://github.com/Huckcity/pagetree/releases/tag/v0.1.1 with Linux x86_64/aarch64, macOS arm64/x86_64 and Windows binaries plus `SHA256SUMS`; the Linux binary was downloaded, checksum-verified and run. Live on it: API Fly release v3 (`/healthz` reports `0.1.1`) and Worker version `e2a8e57b-0071-486f-81e1-56a2a6a4aded` (WASM checker reports Pagetree 0.1.1).
+- **Release v0.1.1** (2026-12-03, commit `6d387d5`): https://github.com/Huckcity/pagetree/releases/tag/v0.1.1 with Linux x86_64/aarch64, macOS arm64/x86_64 and Windows binaries plus `SHA256SUMS`; the Linux binary was downloaded, checksum-verified and run. Live on it: API Fly release v4 from `7202a4a` (`/healthz` reports `0.1.1`) and Worker version `ca1d2df1-afd8-4680-99c6-0c10d988e9c9` (WASM checker reports Pagetree 0.1.1).
 - **Domain**: `pagetree.dev` (Cloudflare Registrar, zone `9c01aba6dcf47f457c008548d15ab6fc`, auto-renew on, WHOIS redaction on).
 - **Cloudflare Worker (`pagetree-site`)**: live at `https://pagetree.dev`, `https://www.pagetree.dev` (301 → apex), and `https://pagetree.algd.store`; KV namespace `pagetree-licences` (`e334d13cfe5f40f3bbbca15a4e428c54`); Email Routing `support@pagetree.dev` and `hello@pagetree.dev` → `adam@algd.store`.
 - **Email Sending**: onboarded 2026-12-03 on `pagetree.dev` (subdomain `a66eee7ef485483a9f8ffe614443899c`, return path `cf-bounce.pagetree.dev`) and on `mail.pagetree.dev` (subdomain `9b76776449ab467d8fdaf1e09d44c947`, return path `cf-bounce.mail.pagetree.dev`); DKIM selector `cf-bounce`, SPF `include:_spf.mx.cloudflare.net`, DMARC `v=DMARC1; p=none; rua=mailto:support@pagetree.dev` on both. MX, SPF and DKIM are published for both (checked 2026-12-03 22:30 UTC). Email preview is off for `pagetree.dev` and on for `mail.pagetree.dev`. Key email is sent from `licence@mail.pagetree.dev`; `licence@pagetree.dev` stays allowed. `licence@pagetree.algd.store` was never onboarded (it could not send) and is not listed. Sends are currently queued and not arriving: `docs/EMAIL-DELIVERY.md`.
@@ -46,10 +46,10 @@ from the 1 h/target soak.
 | J8 real-tagged role accuracy / exact | 40.8% / 0.5% (N=376) | ≥80% | fail (M1 cut rule) |
 | J5 source-truth role F1 / exact | 100.0% / 100.0% (N=20) | ≥85% (M2) | pass |
 | J7 end-to-end (remediated docs) | 20/20 = 100.0% | gate | pass |
-| Throughput & RSS | 418 p/s (1c synth), 410 p/s (8c 10,066 real pages), 282 MB RSS (2,000p) | 20 p/s, <1.5 GB | pass |
+| Throughput & RSS | 437 p/s (1c, 20 synthetic pages), 562 p/s (8c, 10,066 real pages in 17.9 s), 287 MB RSS (2,000-page file built from the synthetic set) — measured 2026-12-03 23:40 UTC at `7202a4a` | 20 p/s, <1.5 GB | pass |
 | Hosted API (`crates/api`) | 12/12 tests (auth, isolation, 0-retention, 429, live-key guard), p95 9.94 ms/page | ≤2 s/page p95 | pass |
 | WASM browser checker (`crates/wasm`) | 386 KB gzipped (395,146 B, v0.1.1), verified live on https://pagetree.dev/ | ≤6 MB gzip | pass |
-| Parser fuzzing (`fuzz/`) | 1 h/target on the fixed build with seeded corpora (1,499–1,500 seeds each): 7,052,737 runs — `fuzz_xmp` 4,975,855, `fuzz_content` 1,730,230, `fuzz_lexer_xref` 214,029, `fuzz_fonts_cmaps` 83,493, `fuzz_forms` 49,130 — 0 crashes, peak RSS 1,523 MB, slowest unit 15 s, 12 slow units kept (all ToUnicode materialisation) | ≥1 h/parser before M2 | pass |
+| Parser fuzzing (`fuzz/`) | 1 h/target, all five in parallel, at `2271830`: 5,583,744 runs — `fuzz_xmp` 3,636,047, `fuzz_content` 1,642,913, `fuzz_lexer_xref` 192,929, `fuzz_fonts_cmaps` 65,365, `fuzz_forms` 46,490 — 0 crashes, peak RSS 1,530 MB, slowest unit 30 s, 5 slow units (logs kept locally in the gitignored `bench/out/fuzz-soak/`) | ≥1 h/parser before M2 | pass |
 
 ### J8 by publisher (N=376)
 
