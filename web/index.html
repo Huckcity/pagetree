@@ -1,0 +1,357 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pagetree — Local PDF/UA-1 and PDF/UA-2 Checker and Assisted Remediation</title>
+<meta name="description" content="Validate PDF/UA-1 and PDF/UA-2 in your browser with zero uploads, or run local batch checking and assisted remediation on the command line. 100.0% veraPDF 1.30.4 checker agreement.">
+<link rel="canonical" href="https://pagetree.dev/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Pagetree">
+<meta property="og:url" content="https://pagetree.dev/">
+<meta property="og:title" content="Pagetree — Local PDF/UA-1 and PDF/UA-2 Checker and Assisted Remediation">
+<meta property="og:description" content="Validate PDF/UA-1 and PDF/UA-2 locally in WebAssembly or via the Rust command line. 100.0% veraPDF 1.30.4 checker agreement and 376/376 rebuilt real publisher pass rate.">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<div class="wrap">
+<header class="top">
+  <a class="brand" href="/">
+    <svg viewBox="0 0 64 64" aria-hidden="true">
+      <rect x="6" y="4" width="52" height="56" rx="2" fill="#f5f3ec" stroke="#141b24" stroke-width="3.5"/>
+      <path d="M42 4v14h16" fill="none" stroke="#141b24" stroke-width="3"/>
+      <path d="M20 18v28M20 26h14M20 36h20M20 46h12" fill="none" stroke="#0d5c50" stroke-width="3.5" stroke-linecap="square"/>
+      <rect x="16" y="14" width="8" height="8" fill="#141b24"/>
+      <rect x="34" y="22" width="8" height="8" fill="#0d5c50"/>
+      <rect x="40" y="32" width="8" height="8" fill="#0d5c50"/>
+      <rect x="32" y="42" width="8" height="8" fill="#0d5c50"/>
+    </svg>
+    <span class="brand-name">Pagetree</span>
+    <span class="brand-tag">ISO 14289</span>
+  </a>
+  <nav class="primary" aria-label="Primary">
+    <a href="#checker" aria-current="page">Checker</a>
+    <a href="#evidence">Evidence</a>
+    <a href="/docs/">Docs</a>
+    <a href="/reproduce/">Reproduce</a>
+    <a href="/migrate/">Migrate</a>
+    <a href="#pricing">Pricing</a>
+  </nav>
+</header>
+
+<main id="main">
+<section class="hero" id="checker">
+  <div class="eyebrow">PDF/UA-1 (ISO 14289-1) · PDF/UA-2 (ISO 14289-2)</div>
+  <h1>Check and repair PDF/UA-1 and PDF/UA-2 accessibility locally.</h1>
+  <p class="lede">Pagetree inspects PDF structure trees, metadata, fonts, forms, and reading order against ISO 14289-1 and ISO 14289-2 in your browser tab or on your workstation. Files stay on your machine, and rendered pages keep identical visual pixels.</p>
+
+  <div class="proof-strip">
+    <div class="proof-metric">
+      <strong>100.0%</strong>
+      <span>Checker agreement vs veraPDF 1.30.4 on PDF/UA-1 (297/297) and PDF/UA-2 (138/138)</span>
+    </div>
+    <div class="proof-metric">
+      <strong>376 / 376</strong>
+      <span>Real publisher PDFs pass veraPDF UA-1 after rebuild with SSIM 1.000000</span>
+    </div>
+    <div class="proof-metric">
+      <strong>410 pages/s</strong>
+      <span>10,066 real pages processed in 24.6 s on 8 cores; 381 KB gzipped WASM checker</span>
+    </div>
+  </div>
+
+  <div class="workbench" aria-label="Local browser PDF/UA checker">
+    <aside class="tag-rail" aria-label="PDF structure tag hierarchy">
+      <div class="tag-rail-head">
+        <span>Tag Tree</span>
+        <span id="rail-badge">IDLE</span>
+      </div>
+      <ul class="rail-tree">
+        <li class="rail-node root" data-tag="Document">Document<span class="node-meta">Catalog · XMP · Lang</span></li>
+        <li class="rail-node" data-tag="Sect">Sect<span class="node-meta">Logical container</span></li>
+        <li class="rail-node depth-2" data-tag="H1">H1–H6<span class="node-meta">Heading order</span></li>
+        <li class="rail-node depth-2" data-tag="P">P / L<span class="node-meta">Text runs · Lists</span></li>
+        <li class="rail-node depth-2" data-tag="Table">Table<span class="node-meta">TR · TH · TD grid</span></li>
+        <li class="rail-node depth-2" data-tag="Figure">Figure<span class="node-meta">BBox · Alt text</span></li>
+        <li class="rail-node depth-2" data-tag="Artifact">Artifact<span class="node-meta">Margins · Bleed</span></li>
+      </ul>
+      <div class="rail-footer">
+        Runs the same Rust validator compiled to WebAssembly (381 KB gzipped). Zero uploads leave this tab.
+      </div>
+    </aside>
+
+    <div class="checker-panel">
+      <div class="checker-bar">
+        <fieldset class="profile-switch">
+          <legend>Validation standard</legend>
+          <label class="profile-opt">
+            <input type="radio" name="profile" value="ua1" checked>
+            <span>PDF/UA-1 (ISO 14289-1)</span>
+          </label>
+          <label class="profile-opt">
+            <input type="radio" name="profile" value="ua2">
+            <span>PDF/UA-2 (ISO 14289-2)</span>
+          </label>
+        </fieldset>
+        <span class="note">Output: rule table, JSON, SARIF 2.1.0</span>
+      </div>
+
+      <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="Drop a PDF file or press Enter to choose a file">
+        <h3>Drop a PDF here or choose a file</h3>
+        <p>Inspect any document against ISO 14289-1 or ISO 14289-2 locally in this browser tab.</p>
+        <label class="btn primary" for="pdf-file">Choose PDF file</label>
+        <input type="file" id="pdf-file" accept="application/pdf,.pdf" multiple hidden>
+      </div>
+
+      <div class="sample-bar">
+        <div class="sample-actions">
+          <button type="button" class="btn secondary sm" id="sample-fail">Check failing sample PDF</button>
+          <button type="button" class="btn secondary sm" id="sample-pass">Check remediated UA-1 sample</button>
+        </div>
+        <span class="note">Samples are real PDFs generated in the benchmark set.</span>
+      </div>
+
+      <div class="licence-panel" id="licence-panel" hidden></div>
+      <div class="live-status" id="live-status" role="status" aria-live="polite"></div>
+      <div id="results"></div>
+    </div>
+  </div>
+</section>
+
+<section id="evidence">
+  <div class="eyebrow">Measured Results · Revision ea2a62e · veraPDF 1.30.4</div>
+  <h2>Every figure comes from independent external judges.</h2>
+  <p class="sub">All numbers below were produced from a fresh clone using veraPDF 1.30.4, poppler, Ghostscript, pikepdf, and Pillow SSIM on 416 unique documents across 7 public publisher corpora. <a href="/reproduce/">Read the exact reproduction commands and per-publisher breakdown.</a></p>
+
+  <div class="table-wrap">
+    <table class="data">
+      <thead>
+        <tr>
+          <th>Judge</th>
+          <th>Measurement</th>
+          <th class="num">Result</th>
+          <th>Scope and sample</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="mono">J1 · Checker UA-1</td>
+          <td>Agreement with veraPDF 1.30.4</td>
+          <td class="num">100.0% (297/297)</td>
+          <td>FP=0, FN=0 on veraPDF-corpus PDF/UA-1 files</td>
+        </tr>
+        <tr>
+          <td class="mono">J2 · Checker UA-2</td>
+          <td>Agreement with veraPDF 1.30.4</td>
+          <td class="num">100.0% (138/138)</td>
+          <td>FP=0, FN=0 on veraPDF-corpus PDF/UA-2 files</td>
+        </tr>
+        <tr>
+          <td class="mono">J8 · Rebuilt UA-1</td>
+          <td>Real publisher PDFs passing veraPDF UA-1</td>
+          <td class="num">100.0% (376/376)</td>
+          <td>7 publishers; 0 veraPDF errors; 0 pass-to-fail regressions</td>
+        </tr>
+        <tr>
+          <td class="mono">J3 · Visual Fidelity</td>
+          <td>Rendered page SSIM (mean / minimum)</td>
+          <td class="num">1.000000 / 1.000000</td>
+          <td>416 documents rendered via poppler before and after repair</td>
+        </tr>
+        <tr>
+          <td class="mono">J4 · Text Fidelity</td>
+          <td>Extracted text equality</td>
+          <td class="num">100.00%</td>
+          <td>416 documents compared via pdftotext</td>
+        </tr>
+        <tr>
+          <td class="mono">J6 · Structural Integrity</td>
+          <td>Accepted by qpdf, pikepdf, and Ghostscript</td>
+          <td class="num">100.0% (416/416)</td>
+          <td>Zero crashes and zero malformed objects</td>
+        </tr>
+        <tr>
+          <td class="mono">J8 · Semantic Roles</td>
+          <td>Role accuracy against publisher tags</td>
+          <td class="num">88.8% / 41.0% / 38.6%</td>
+          <td>Conformance fixtures (N=19) / strict UA-1 real (N=152) / all real-tagged (N=376)</td>
+        </tr>
+        <tr>
+          <td class="mono">J5 · Source Truth</td>
+          <td>Role F1 on synthetic born-digital documents</td>
+          <td class="num">100.0% (20/20)</td>
+          <td>Exact structure match on 20 generated multi-section PDFs</td>
+        </tr>
+        <tr>
+          <td class="mono">UA-2 Remediation</td>
+          <td>Passes veraPDF UA-2 after <code>--ua2 --rebuild</code></td>
+          <td class="num">100% / 94.3%</td>
+          <td>20/20 synthetic; 33/35 stratified 7-publisher real sample (0 errors)</td>
+        </tr>
+        <tr>
+          <td class="mono">Throughput</td>
+          <td>Single-core and 8-core remediation speed</td>
+          <td class="num">418 / 410 pages/s</td>
+          <td>418 pages/s on 1 core (synthetic); 10,066 real pages in 24.6 s on 8 cores</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="callout warn">
+    <h3>Assisted remediation and honest scope limits</h3>
+    <p>Automated remediation rebuilds valid PDF/UA-1 structure trees across all 376 real publisher documents (100.0% veraPDF pass rate with zero visual drift), while semantic role agreement against original publisher tags measures 41.0% on strict UA-1 real files (N=152) and 38.6% across all 376 real documents. Semantic remediation is assisted, and human review of complex headings, tables, figures, and reading order remains necessary.</p>
+    <p>Pagetree targets born-digital PDFs and does not perform OCR on image-only scans. Alt-text presence and decorative artifact handling are verified against ISO 14289 rules, while description accuracy requires human review. Pagetree reports ISO 14289 conformance findings and does not constitute legal advice.</p>
+  </div>
+</section>
+
+<section id="cli">
+  <div class="eyebrow">Command Line · Build Runners · Rust Crates</div>
+  <h2>One Rust engine across browser, workstation, and build runners.</h2>
+  <p class="sub">Run single-file checks, SARIF 2.1.0 reports for GitHub Code Scanning, or multi-core folder remediation from one static binary with zero Java runtime dependency. <a href="/docs/">Read the full command-line reference.</a></p>
+
+  <div class="grid-2">
+    <pre class="code"><span class="c"># Check one file against PDF/UA-1 or PDF/UA-2</span>
+pagetree check report.pdf
+pagetree check report.pdf --ua2 --json
+
+<span class="c"># Emit SARIF 2.1.0 for GitHub Code Scanning</span>
+pagetree batch-check ./public-pdfs --sarif &gt; results.sarif
+
+<span class="c"># Rebuild tags on one file or a folder across 8 cores</span>
+pagetree fix input.pdf -o output.pdf --rebuild
+pagetree batch ./inbox -o ./remediated --rebuild --jobs 8</pre>
+
+    <div class="panel">
+      <div class="panel-tag">What the engine repairs</div>
+      <h3>Structural conformance without visual drift</h3>
+      <p>Pagetree repairs XMP <code>pdfuaid</code> metadata, catalog <code>/MarkInfo</code> and <code>/Lang</code> entries, font Unicode mappings (including CJK CIDFont Private-DICT recovery), annotation and AcroForm widget tagging with nearby-label tooltips, decorative versus content figure tagging, and document-wide heading hierarchy.</p>
+      <p>Every output file is verified against the built-in PDF/UA-1 and PDF/UA-2 validator, and existing valid tags are preserved unless <code>--rebuild</code> is passed.</p>
+    </div>
+  </div>
+</section>
+
+<section id="pricing">
+  <div class="eyebrow">Licensing and Pricing</div>
+  <h2>Open source under AGPL-3.0-only, with offline commercial licences.</h2>
+  <p class="sub">Commercial workstation, team, and site licences are one-time purchases delivered as offline Ed25519 keys (prefix <code>PGT1</code>) with zero telemetry. Already purchased a licence? <a href="#checker" id="open-key-btn">Verify your key in this browser</a> or <a href="/lost">recover a lost key by email</a>.</p>
+
+  <div class="pricing-grid">
+    <div class="tier">
+      <h3>Free</h3>
+      <div class="tier-price">£0</div>
+      <div class="tier-cadence">AGPL-3.0-only</div>
+      <ul>
+        <li>Browser WebAssembly PDF/UA-1 and PDF/UA-2 checker with zero uploads</li>
+        <li>Command-line <code>check</code>, <code>fix</code>, and <code>batch-check</code> with JSON and SARIF 2.1.0 output</li>
+        <li>Open-source Rust crates under AGPL-3.0-only</li>
+      </ul>
+      <a class="btn secondary" href="#checker">Use browser checker</a>
+    </div>
+
+    <div class="tier featured">
+      <h3>Pro</h3>
+      <div class="tier-price">£249 <small>one-time</small></div>
+      <div class="tier-cadence">1 developer or workstation</div>
+      <ul>
+        <li>Commercial desktop and command-line batch remediation licence</li>
+        <li>Free of AGPL source-disclosure obligations for internal remediation work</li>
+        <li>Offline Ed25519 licence key covering all version 1.x releases</li>
+      </ul>
+      <a class="btn primary" href="/buy/pro">Buy Pro — £249</a>
+    </div>
+
+    <div class="tier">
+      <h3>Team</h3>
+      <div class="tier-price">£890 <small>one-time</small></div>
+      <div class="tier-cadence">Up to 10 seats + build runners</div>
+      <ul>
+        <li>Commercial desktop and command-line batch licence for up to 10 people</li>
+        <li>Automated build-runner usage across GitHub Actions and local servers</li>
+        <li>Priority conformance rule updates across all version 1.x releases</li>
+      </ul>
+      <a class="btn" href="/buy/team">Buy Team — £890</a>
+    </div>
+  </div>
+
+  <div class="pricing-grid-secondary">
+    <div class="tier">
+      <h3>Site</h3>
+      <div class="tier-price">£2,490 <small>one-time</small></div>
+      <div class="tier-cadence">Organisation-wide + embedding</div>
+      <ul>
+        <li>Organisation-wide commercial licence across all internal workstations and build runners</li>
+        <li>AGPL exemption for embedding Pagetree inside one closed-source product or hosted service</li>
+        <li>Covers all version 1.x updates with offline Ed25519 verification</li>
+      </ul>
+      <a class="btn" href="/buy/site">Buy Site — £2,490</a>
+    </div>
+
+    <div class="tier">
+      <h3>Hosted Batch</h3>
+      <div class="tier-price">£99 <small>/month</small></div>
+      <div class="tier-cadence">+ £0.01/page over 10,000 pages/mo</div>
+      <ul>
+        <li>Zero-retention HTTP batch checking and assisted remediation service</li>
+        <li>Includes 10,000 pages per month, then £0.01 per additional page</li>
+        <li>Billed monthly through Stripe with cancellation at any time</li>
+      </ul>
+      <a class="btn" href="/buy/api">Subscribe — £99/mo</a>
+    </div>
+  </div>
+
+  <div class="callout">
+    <p>All commercial payments are processed by Stripe for ALGD LTD (Company No. NI744090, United Kingdom). Full 14-day refund policy applies; see <a href="/refunds/">Refunds</a> and <a href="/terms/">Terms</a>.</p>
+  </div>
+</section>
+
+<section id="faq">
+  <div class="eyebrow">Frequently Asked Questions</div>
+  <h2>Technical answers before you buy.</h2>
+
+  <details class="faq-item">
+    <summary>Do my PDFs leave my computer when I use the browser checker?</summary>
+    <p>Every browser check runs inside a local WebAssembly module (381 KB gzipped) in your tab. Zero document bytes are transmitted over the network, and this site loads zero third-party fonts or analytics scripts.</p>
+  </details>
+
+  <details class="faq-item">
+    <summary>How is Pagetree verified against veraPDF?</summary>
+    <p>Pagetree runs veraPDF 1.30.4 as an external subprocess judge on 297 PDF/UA-1 corpus files, 138 PDF/UA-2 corpus files, and 376 real-world publisher documents across 7 publishers. Every script and SHA-256 corpus manifest is documented on the <a href="/reproduce/">Reproduce</a> page.</p>
+  </details>
+
+  <details class="faq-item">
+    <summary>Does passing veraPDF mean a document needs zero human review?</summary>
+    <p>Passing veraPDF confirms machine-verifiable ISO 14289 rules. Semantic role agreement on real publisher documents currently measures 38.6% across all 376 documents and 41.0% on strict UA-1 documents, so human review of complex tables, heading hierarchy, reading order, and figure alt-text remains essential.</p>
+  </details>
+
+  <details class="faq-item">
+    <summary>How do offline Ed25519 licence keys work?</summary>
+    <p>After checkout completes, Pagetree signs a deterministic <code>PGT1</code> key with Ed25519 and displays it immediately on the claim page while emailing a copy. The browser app and command-line binary verify the signature locally against the embedded public key with zero phone-home requirement.</p>
+  </details>
+
+  <details class="faq-item">
+    <summary>Can Pagetree remediate scanned image-only PDFs?</summary>
+    <p>Pagetree currently targets born-digital PDFs that contain text operators. Image-only scans require an OCR pass before structural tagging.</p>
+  </details>
+</section>
+</main>
+
+<footer class="site-foot">
+  <div>Pagetree · ALGD LTD (Company No. NI744090), 121 Glencam Road, Omagh, Tyrone, BT79 7HB, United Kingdom</div>
+  <nav aria-label="Footer">
+    <a href="/docs/">Docs</a>
+    <a href="/reproduce/">Reproduce</a>
+    <a href="/migrate/">Migrate</a>
+    <a href="/terms/">Terms</a>
+    <a href="/privacy/">Privacy</a>
+    <a href="/refunds/">Refunds</a>
+    <a href="/lost">Lost key</a>
+    <a href="mailto:support@pagetree.dev">support@pagetree.dev</a>
+  </nav>
+</footer>
+</div>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

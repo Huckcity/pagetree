@@ -1,0 +1,46 @@
+{
+  "name": "pagetree-site",
+  "main": "src/index.js",
+  "compatibility_date": "2026-11-01",
+  "account_id": "e94a36090777d8eea8968737e7c9ffe8",
+  "assets": {
+    "directory": "public",
+    "binding": "ASSETS",
+    "run_worker_first": true,
+    "html_handling": "auto-trailing-slash"
+  },
+  "workers_dev": false,
+  "routes": [
+    { "pattern": "pagetree.dev", "custom_domain": true },
+    { "pattern": "www.pagetree.dev", "custom_domain": true },
+    { "pattern": "pagetree.algd.store", "custom_domain": true }
+  ],
+  "observability": { "enabled": true },
+  // Key emails go from licence@pagetree.dev (Cloudflare Email Sending); licence@pagetree.algd.store is the fallback sender.
+  "send_email": [
+    {
+      "name": "EMAIL",
+      "allowed_sender_addresses": ["licence@pagetree.dev", "licence@pagetree.algd.store"]
+    }
+  ],
+  // Provisioned KV namespace id goes here before deployment.
+  "kv_namespaces": [
+    { "binding": "LICENCES", "id": "00000000000000000000000000000000" }
+  ],
+  // LIVEMODE remains false until Stripe live objects are approved and provisioned.
+  // LICENCE_SIGNING_KEY and STRIPE_WEBHOOK_SECRET are Worker secrets.
+  "vars": {
+    "LIVEMODE": "false",
+    "STRIPE_ACCOUNT": "acct_1UKO7rISCz7PyaP9",
+    "PAYMENT_LINKS": "{}",
+    "PAYMENT_LINK_URLS": "{}",
+    "LICENCE_PUBLIC_KEY": "PMH7KfwNVcx-f5tavAbzZ32DUq8sKzDn8POgMaAikK8"
+  },
+  "secrets_store_secrets": [
+    {
+      "binding": "STRIPE_KEY_STORE",
+      "store_id": "326ef1c3d83948b19fab8818143b0e38",
+      "secret_name": "ALGD_STRIPE_RESTRICTED"
+    }
+  ]
+}

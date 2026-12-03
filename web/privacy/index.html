@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy Policy — Pagetree</title>
+<link rel="canonical" href="https://pagetree.dev/privacy/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<div class="wrap">
+<header class="top">
+  <a class="brand" href="/">
+    <svg viewBox="0 0 64 64" aria-hidden="true">
+      <rect x="6" y="4" width="52" height="56" rx="2" fill="#f5f3ec" stroke="#141b24" stroke-width="3.5"/>
+      <path d="M42 4v14h16" fill="none" stroke="#141b24" stroke-width="3"/>
+      <path d="M20 18v28M20 26h14M20 36h20M20 46h12" fill="none" stroke="#0d5c50" stroke-width="3.5" stroke-linecap="square"/>
+      <rect x="16" y="14" width="8" height="8" fill="#141b24"/>
+      <rect x="34" y="22" width="8" height="8" fill="#0d5c50"/>
+      <rect x="40" y="32" width="8" height="8" fill="#0d5c50"/>
+      <rect x="32" y="42" width="8" height="8" fill="#0d5c50"/>
+    </svg>
+    <span class="brand-name">Pagetree</span>
+    <span class="brand-tag">ISO 14289</span>
+  </a>
+  <nav class="primary" aria-label="Primary">
+    <a href="/#checker">Checker</a>
+    <a href="/docs/">Docs</a>
+    <a href="/reproduce/">Reproduce</a>
+    <a href="/migrate/">Migrate</a>
+    <a href="/#pricing">Pricing</a>
+  </nav>
+</header>
+
+<main id="main">
+<section class="hero">
+  <div class="eyebrow">Legal</div>
+  <h1>Privacy Policy</h1>
+  <p class="note">Effective date: 2026-09-28</p>
+</section>
+
+<section>
+  <p>Controller: ALGD LTD, 121 Glencam Road, Omagh, Tyrone, BT79 7HB, United Kingdom. Data-protection contact: <a href="mailto:support@pagetree.dev">support@pagetree.dev</a>. We hold account details, the operational records the customer's team enters, and billing identifiers from Stripe — never card data. The customer is the controller of the records it enters; we are the processor. Data lives on servers provided by Fly.io (US (Virginia)) with the database and media on an encrypted-at-rest volume; payments are handled by Stripe, Inc. One session cookie; no analytics, no advertising trackers, no third-party embeds. Records are kept while the account is open and deleted within 30 days of cancellation on request; backups age out within 7 days. Export, correction and deletion requests go to <a href="mailto:support@pagetree.dev">support@pagetree.dev</a>. Last updated 2026-09-28.</p>
+
+  <div class="callout accent">
+    <h3>Product addendum: local browser checking and zero-retention hosted processing</h3>
+    <p><strong>Browser checker:</strong> Files inspected on <code>pagetree.dev</code> are processed locally inside your browser tab via WebAssembly. Document bytes are never transmitted to any server.</p>
+    <p><strong>Zero-retention hosted batch processing:</strong> PDFs submitted to Pagetree's hosted HTTP batch service are held in volatile memory only while the request executes and are discarded immediately when the response finishes. No submitted PDF content is written to persistent storage or backups. Only request timestamps, page counts, status codes, and Stripe billing identifiers are kept for metered billing.</p>
+    <p><strong>Offline licence records:</strong> Commercial licence purchases are recorded in Cloudflare Workers KV using a one-way SHA-256 hash of the purchaser's email address, a masked email preview, the Stripe session identifier, and the issued licence identifier so buyers can recover lost keys via <code>/lost</code> without storing plaintext email addresses in KV.</p>
+  </div>
+</section>
+</main>
+
+<footer class="site-foot">
+  <div>Pagetree · ALGD LTD (Company No. NI744090), 121 Glencam Road, Omagh, Tyrone, BT79 7HB, United Kingdom</div>
+  <nav aria-label="Footer">
+    <a href="/">Checker</a>
+    <a href="/terms/">Terms</a>
+    <a href="/privacy/" aria-current="page">Privacy</a>
+    <a href="/refunds/">Refunds</a>
+    <a href="mailto:support@pagetree.dev">support@pagetree.dev</a>
+  </nav>
+</footer>
+</div>
+</body>
+</html>
