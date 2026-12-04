@@ -2,8 +2,10 @@
 
 Status: **open.** Every send through Cloudflare Email Sending on account
 `e94a36090777d8eea8968737e7c9ffe8` is accepted with the recipient under `queued` (not
-`delivered`), and no Pagetree message had reached `adam@algd.store` by 22:37 UTC, 4 h 25 min after
-the first send. Cloudflare stores the messages (they can be fetched by id), so they were accepted
+`delivered`), and no Pagetree message had reached `adam@algd.store` by 00:05 UTC on 4 December,
+about 6 hours after the first send. Cloudflare support case **#02468838** (P3, zones `pagetree.dev`
+and `batchmark.dev`) was opened at about 23:50 UTC on 3 December with the escalation text below.
+The Amsterdam incident was still in "monitoring" at 00:05 UTC. Cloudflare stores the messages (they can be fetched by id), so they were accepted
 into its pipeline; whether they will still be delivered is unknown. No customer is affected:
 Stripe shows 0 checkout sessions on all four live Pagetree payment links (checked 22:30 UTC), and
 a buyer's key is shown on the post-payment `/claim` page regardless of email.
@@ -55,7 +57,9 @@ and misread as "not stored". "Stored" means Email preview kept a copy (preview i
 | 22:37:47 | REST, subdomain sender | `licence@mail.pagetree.dev` | `adam@algd.store` | `<wVCf9VRtbbDthFBWDVxO5YvtG6eAOpLnhL10@mail.pagetree.dev>` | — |
 
 Times marked `~` come from an earlier session's notes and could not be re-checked. The Gmail
-recipient could not be checked from here.
+recipient could not be checked from here: this session has no access to that mailbox, and a
+throwaway test inbox was not allowed. Fetching a stored message by id returns its raw source only,
+not its delivery attempts.
 
 ## Checked and not the cause
 

@@ -270,7 +270,10 @@ impl<'a> Walk<'a> {
                     if subtype == Some(b"Image") {
                         self.item(&stack, current_font, false);
                     } else if subtype == Some(b"Form") {
-                        // The invocation itself is not judged here; the form's own content is.
+                        // A form's content inherits the marked-content context of its invocation
+                        // (ISO 32000-1 14.6), so its unmarked items count only when the `Do`
+                        // itself is unmarked.
+                        let invoked_marked = stack.iter().any(|m| *m != Mark::Other);
                         if depth < 16
                             && let Some(r) = obj.as_ref()
                         {
@@ -282,7 +285,11 @@ impl<'a> Walk<'a> {
                             if resources2.is_none() {
                                 resources2 = resources;
                             }
+                            let before = self.untagged;
                             self.walk_form(r, stream, resources2, depth + 1);
+                            if invoked_marked {
+                                self.untagged = before;
+                            }
                         }
                     }
                 }

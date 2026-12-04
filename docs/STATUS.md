@@ -6,7 +6,7 @@ https://api.pagetree.dev (GitHub: https://github.com/Huckcity/pagetree).**
 ## Live deployment & IDs (no secrets)
 
 - **Repository**: https://github.com/Huckcity/pagetree (public, AGPL-3.0-only + commercial licence, tags `v0.1.0` and `v0.1.1`).
-- **Release v0.1.1** (2026-12-03, commit `6d387d5`): https://github.com/Huckcity/pagetree/releases/tag/v0.1.1 with Linux x86_64/aarch64, macOS arm64/x86_64 and Windows binaries plus `SHA256SUMS`; the Linux binary was downloaded, checksum-verified and run. Live on it: API Fly release v4 from `7202a4a` (`/healthz` reports `0.1.1`) and Worker version `ca1d2df1-afd8-4680-99c6-0c10d988e9c9` (WASM checker reports Pagetree 0.1.1).
+- **Release v0.1.1** (2026-12-03, commit `6d387d5`): https://github.com/Huckcity/pagetree/releases/tag/v0.1.1 with Linux x86_64/aarch64, macOS arm64/x86_64 and Windows binaries plus `SHA256SUMS`; the Linux binary was downloaded, checksum-verified and run. Live on it: API Fly release v4 from `7202a4a` (`/healthz` reports `0.1.1`) and Worker version `b5d9fd40-63f4-4921-93d6-bbcc1e47dfc7` (deployed 2026-12-03 from `b8d4a92`; WASM checker reports Pagetree 0.1.1).
 - **Domain**: `pagetree.dev` (Cloudflare Registrar, zone `9c01aba6dcf47f457c008548d15ab6fc`, auto-renew on, WHOIS redaction on).
 - **Cloudflare Worker (`pagetree-site`)**: live at `https://pagetree.dev`, `https://www.pagetree.dev` (301 → apex), and `https://pagetree.algd.store`; KV namespace `pagetree-licences` (`e334d13cfe5f40f3bbbca15a4e428c54`); Email Routing `support@pagetree.dev` and `hello@pagetree.dev` → `adam@algd.store`.
 - **Email Sending**: onboarded 2026-12-03 on `pagetree.dev` (subdomain `a66eee7ef485483a9f8ffe614443899c`, return path `cf-bounce.pagetree.dev`) and on `mail.pagetree.dev` (subdomain `9b76776449ab467d8fdaf1e09d44c947`, return path `cf-bounce.mail.pagetree.dev`); DKIM selector `cf-bounce`, SPF `include:_spf.mx.cloudflare.net`, DMARC `v=DMARC1; p=none; rua=mailto:support@pagetree.dev` on both. MX, SPF and DKIM are published for both (checked 2026-12-03 22:30 UTC). Email preview is off for `pagetree.dev` and on for `mail.pagetree.dev`. Key email is sent from `licence@mail.pagetree.dev`; `licence@pagetree.dev` stays allowed. `licence@pagetree.algd.store` was never onboarded (it could not send) and is not listed. Sends are currently queued and not arriving: `docs/EMAIL-DELIVERY.md`.
@@ -18,7 +18,11 @@ https://api.pagetree.dev (GitHub: https://github.com/Huckcity/pagetree).**
   - **Site (£2,490, one-time)**: product `prod_Vjrj3Eth7aQaBp`, price `price_1UiNzsISCz7PyaP9OAk8i9qy`, link `plink_1UiNztISCz7PyaP9aBOgblh4` (`https://buy.stripe.com/eVqbJ27xG7Nvgwp9259fW10`)
   - **Hosted Batch API (£99/month, recurring licensed)**: product `prod_Vjrj0eqAjhir6c`, price `price_1UiNztISCz7PyaP93fFEnFwS`, link `plink_1UiNzuISCz7PyaP9PC6T3Dmu` (`https://buy.stripe.com/eVqeVe19ic3Ldkdgux9fW11`)
   - **Webhook endpoint**: `we_1UiO09ISCz7PyaP9fEGV7tCA` (`https://pagetree.dev/api/stripe`, `status: enabled`, `livemode: true`; secret in `PAGETREE_STRIPE_WEBHOOK_SECRET` and Worker secret `STRIPE_WEBHOOK_SECRET`).
-- **Sandbox billing E2E**: proven end to end on ALGD Tests sandbox (`acct_1UKdiKRCupACf0ZE`, `plink_1UiNtBRCupACf0ZEbjgGz9hK`) with card `4242…` in headless Playwright → `/claim` issued `PGT1` key → unlocked in browser WebCrypto → verified offline by Rust `pagetree licence verify`.
+- **Sandbox billing E2E** (re-run 2026-12-04 00:01–00:04 UTC on ALGD Tests sandbox `acct_1UKdiKRCupACf0ZE`, local Worker with the production signing key, card `4242…` in headless Playwright, webhooks via `stripe listen`):
+  - Hosted Batch (`plink_1UijvHRCupACf0ZE1ZxDj9p3`, £99/month): `checkout.session.completed` → 200, `/claim` showed an `api` key (`hYqb_ito6SBhsk6o`), the local API answered it 200 and a tampered key 401; cancelling the subscription sent `customer.subscription.deleted` → 200, the id landed on `/api/licence/revoked`, and the API then answered 401.
+  - Pro (`plink_1UiNtBRCupACf0ZEbjgGz9hK`, £249 one-time): `/claim` showed a `pro` key (`R_pyWkMZwJpBEO7Z`) that `pagetree licence verify` accepts and the API refuses (401, not an API subscription); a full refund sent `charge.refunded` → 200 and revoked it.
+  - The local email simulator in wrangler 4.45 rejects the `{email, name}` sender form, so both sends were recorded as `email_failed` while the webhook still returned 200, which is the designed behaviour. Production's binding accepts that form.
+  - Both sandbox ids are signed by the production key, so they were added to the live revocation list (now `qwl8j71lI61Eq4-B`, `hYqb_ito6SBhsk6o`, `R_pyWkMZwJpBEO7Z`).
 
 ## Measured numbers (full scoreboard 2026-12-03 19:05, 416 documents, fixed build)
 
@@ -65,7 +69,7 @@ from the 1 h/target soak.
 
 ## Post-v0.1.0 hardening (2026-12-03)
 
-Defects found after v0.1.0 by the Charter §7 parser soak, by checking the live licence path, and by the J8 and UA-2 measurements, and by re-checking the live sales path. Items 1–6 ship in v0.1.1; item 7 changes only the API and the site, which are deployed from `main`.
+Defects found after v0.1.0 by the Charter §7 parser soak, by checking the live licence path, and by the J8 and UA-2 measurements, and by re-checking the live sales path. Items 1–6 ship in v0.1.1; items 7 and 8 are on `main`, and the API and the site are deployed from `main`.
 
 1. **Content-stream parser crash (fuzz target `fuzz_content`)** — `crates/pdfobj/src/content.rs`
    computed an inline image's unfiltered length as `width * components * bpc / 8 * height` and
@@ -85,10 +89,8 @@ Defects found after v0.1.0 by the Charter §7 parser soak, by checking the live 
    Form XObjects a page invokes (so no tagged content ends up inside the page-level artifact),
    which left their text neither tagged nor marked as an artifact: 19 of 56 rebuilt documents
    reported `ua-content-tagged` while veraPDF 1.30.4 accepted them. `edit.rs` now wraps those forms
-   in `/Artifact BDC … EMC`, which changes neither rendering nor extracted text. veraPDF does not
-   check Form XObject content for this rule, so on *source* files with untagged form content
-   Pagetree's checker is stricter than the reference validator; that is a checker property, not a
-   fixer bug.
+   in `/Artifact BDC … EMC`, which changes neither rendering nor extracted text. The checker itself
+   also miscounted form content; see item 8.
 4. **Licence email path** — `pagetree.dev` was never onboarded to Cloudflare Email Sending, so every
    key email would have failed, and a failing send returned 500 from the Stripe webhook (Stripe
    retries, then disables the endpoint) even though the licence was already issued. The domain is
@@ -129,8 +131,29 @@ Defects found after v0.1.0 by the Charter §7 parser soak, by checking the live 
    (`qwl8j71lI61Eq4-B`) got 200, a tampered one 401, and after its id was put on the list the API
    refused it 210 s later. That id stays revoked.
 
+8. **Checker disagreed with veraPDF on real documents** — the scoreboard's J1 agreement covers
+   only the veraPDF-corpus fixtures. On the 376 real-tagged originals Pagetree and veraPDF 1.30.4
+   disagreed on 10 files, and `pagetree batch --rebuild` (no stripping) left 18 of 376 outputs failing
+   Pagetree's check while veraPDF passed them all. Three checker causes, all in `crates/verify`:
+   - `ua-content-tagged` counted unmarked items inside a Form XObject even when the `Do` that draws
+     it sat inside tagged or Artifact content (`walk_form` never reset its counter). A form's
+     content now inherits its invocation's marking (ISO 32000-1 14.6); unmarked content in a form
+     drawn from unmarked content still counts.
+   - `ua-xfa` rejected every XFA form, but ISO 14289-1 7.15 forbids only dynamic XFA. It now
+     fails only when the XFA config sets `<dynamicRender>required</dynamicRender>`, which is
+     veraPDF's 7.15-1 test. UA-2's `ua2-xfa` still forbids all XFA (8.10.1).
+   - `ua-table-columns` counted RowSpan cells from earlier rows into a row with no cells; veraPDF's
+     7.2-43 counts such a row as 0 columns, so 8 tables it rejects passed here.
+   Now: real-tagged originals agree on 375/376, all 376 rebuilt outputs pass Pagetree's check, and
+   the scoreboard gate is unchanged (0 regressions; J1/J2 fixtures 100%; J8 40.8/43.3/90.1). The
+   one remaining disagreement, `real-tagged/102957ba19388d8c.pdf`, is a real defect that veraPDF does
+   not test: page 69's MCIDs 544–546 map through the ParentTree to an element whose `/K` does not
+   list them, and no element references them, so a screen reader walking the tree skips that
+   text. Pagetree keeps reporting it as `ua-mcid-resolve`.
+
 Open: licence email. Every send is accepted with the recipient under `queued`, and no Pagetree
-message had reached `adam@algd.store` by 22:37 UTC (first send 18:12 UTC). The messages are stored
+message had reached `adam@algd.store` by 00:05 UTC on 4 December (first send 18:12 UTC). Cloudflare
+support case **#02468838** (P3) was opened at about 23:50 UTC with the escalation text. The messages are stored
 at Cloudflare and DNS, DMARC, suppressions, quota and reputation check out. The leading lead is
 Cloudflare's "Network Performance Issues in Dallas and Amsterdam" incident (opened 18:25 UTC; the
 recipient's MX is Fastmail in Amsterdam); a Batchmark control from 18:31 UTC arrived at 21:18 UTC.
@@ -140,10 +163,10 @@ regardless of email.
 
 ## Next actions (post-v0.1.1 / M2-M4)
 
-1. Licence email: check whether the queued Pagetree messages (ids in `docs/EMAIL-DELIVERY.md`)
-   arrive, and escalate the delay to Cloudflare with the text there. A second transport needs a
-   provider credential Adam has to supply — the estate's SES keys belong to other products and
-   Resend has no key in the secrets store.
+1. Licence email: follow Cloudflare case #02468838 and check whether the queued messages (ids in
+   `docs/EMAIL-DELIVERY.md`) arrive. A second transport needs a provider credential Adam has to
+   supply: a Resend API key (`secrets set RESEND_API_KEY`), or a Pagetree-only SES identity and
+   IAM key. The estate's SES keys belong to other products and must not be reused.
 2. Replace eager ToUnicode materialisation with lazy ranges. Diagnosed 2026-12-03: the
    `fuzz_fonts_cmaps` slow units are `CMap::parse` materialising 38,991–50,669 `bf` entries —
    `HashMap<u32, String>::insert` dominates 23 of 35 gdb samples, while `TtFont`, `Cff` and `Type1`
@@ -156,15 +179,12 @@ regardless of email.
    The block-tagged levers are letter and roman-numeral list markers (`Lbl` coverage 0.822),
    `Caption` detection (36 expected leaves, 0 correct) and heading-tier compression (6 tiers
    emitted where publishers use 2–3).
-4. Hosted Batch overage — needs Adam's decision. The landing page, docs and terms say "£99/month
-   including 10,000 pages, plus £0.01 per additional page", but the only Stripe price is a flat
-   £99/month licensed price and the API counts no pages, so overage is never billed. Either approve
-   a live metered price (and the API then reports usage), or drop the overage line from the three
-   pages.
-5. Privacy page base block (`web/privacy/index.html`): it describes "operational records the
-   customer's team enters", "the database and media on an encrypted-at-rest volume" and "one session
-   cookie", none of which Pagetree has; it reads as another product's template. Legal text, so it
-   waits for Adam rather than being rewritten here.
+4. Add real-document checker agreement (Pagetree vs veraPDF verdicts on the tagged originals and
+   on the rebuilt outputs) as a scoreboard row, so a disagreement like hardening item 8 fails the
+   gate instead of waiting to be noticed.
+5. Hosted Batch is sold as £99/month flat "for up to 10,000 pages a month", but the API does not
+   count pages per key. Counting per licence id (in memory, reset monthly) would let support see
+   heavy users; nothing is billed per page.
 6. M4 desktop structure editor (Tauri).
 
 ## Open merges

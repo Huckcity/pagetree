@@ -473,7 +473,13 @@ fn table_columns_consistent(
     let mut extra = vec![0usize; rows.len()];
     let mut expected: Option<usize> = None;
     for (r, &row_idx) in rows.iter().enumerate() {
-        let mut cols = extra[r];
+        // A row with no cells spans no columns, even where cells above reach into it with
+        // RowSpan: veraPDF counts such a row as 0 for 7.2-43, and so do we.
+        let has_cells = elems[row_idx]
+            .kid_indices
+            .iter()
+            .any(|&k| matches!(elems[k].role.as_str(), "TH" | "TD"));
+        let mut cols = if has_cells { extra[r] } else { 0 };
         for &cell_idx in &elems[row_idx].kid_indices {
             if !matches!(elems[cell_idx].role.as_str(), "TH" | "TD") {
                 continue;
@@ -782,19 +788,20 @@ pub(crate) fn check(
         );
     }
 
-    // 7.15: XFA is not allowed.
+    // 7.15: dynamic XFA forms are not allowed; static XFA is.
     if doc
         .catalog()
         .get("AcroForm")
         .map(|o| doc.resolve(o))
         .and_then(|o| o.as_dict())
-        .is_some_and(|d| d.has("XFA"))
+        .and_then(|d| d.get("XFA"))
+        .is_some_and(|x| xfa_is_dynamic(doc, x))
     {
         add(
             out,
             "ua-xfa",
             "ISO 14289-1 7.15",
-            "AcroForm contains an /XFA form",
+            "AcroForm contains a dynamic XFA form (dynamicRender is required)",
             false,
         );
     }
@@ -1240,5 +1247,60 @@ mod tests {
         ] {
             assert!(!valid_lang_tag(bad), "{bad}");
         }
+    }
+}
+
+/// Whether an `/XFA` entry describes a dynamic form: its config packet sets
+/// `<dynamicRender>required</dynamicRender>` (the property veraPDF tests for 7.15). The entry is a
+/// stream holding the whole XDP, or an array of packet-name / stream pairs.
+pub(crate) fn xfa_is_dynamic(doc: &Document, xfa: &Object) -> bool {
+    let mut xdp = Vec::new();
+    match doc.resolve(xfa) {
+        Object::Stream(s) => {
+            xdp.extend(pagetree_pdfobj::filters::decode_full(s).unwrap_or_default())
+        }
+        Object::Array(items) => {
+            for item in items {
+                if let Some(s) = doc.resolve(item).as_stream() {
+                    xdp.extend(pagetree_pdfobj::filters::decode_full(s).unwrap_or_default());
+                }
+            }
+        }
+        _ => {}
+    }
+    dynamic_render_value(&xdp).is_some_and(|v| v == b"required")
+}
+
+fn dynamic_render_value(xdp: &[u8]) -> Option<&[u8]> {
+    let tag = b"<dynamicRender";
+    let start = xdp.windows(tag.len()).position(|w| w == tag)? + tag.len();
+    let rest = &xdp[start..];
+    // `<dynamicRender>` or `<dynamicRender attr="…">`, but not `<dynamicRenderX>` or `<dynamicRender/>`.
+    if !matches!(rest.first(), Some(b'>' | b' ' | b'\t' | b'\r' | b'\n')) {
+        return None;
+    }
+    let open_end = rest.iter().position(|&b| b == b'>')?;
+    if rest[..open_end].ends_with(b"/") {
+        return None;
+    }
+    let body = &rest[open_end + 1..];
+    let close = body.iter().position(|&b| b == b'<')?;
+    Some(body[..close].trim_ascii())
+}
+
+#[cfg(test)]
+mod xfa_tests {
+    use super::dynamic_render_value;
+
+    #[test]
+    fn reads_the_dynamic_render_setting() {
+        let cfg = b"<config><acrobat><acroForm><dynamicRender>\n required </dynamicRender></acroForm></acrobat></config>";
+        assert_eq!(dynamic_render_value(cfg), Some(&b"required"[..]));
+        assert_eq!(
+            dynamic_render_value(b"<dynamicRender>forbidden</dynamicRender>"),
+            Some(&b"forbidden"[..])
+        );
+        assert_eq!(dynamic_render_value(b"<dynamicRender/>"), None);
+        assert_eq!(dynamic_render_value(b"<config><present/></config>"), None);
     }
 }

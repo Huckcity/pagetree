@@ -453,6 +453,93 @@ mod tests {
             .any(|f| f.severity == Severity::Error && f.rule.0 == rule)
     }
 
+    fn stream(dict: Dict, data: &[u8]) -> Object {
+        Object::Stream(Stream {
+            dict,
+            data: data.to_vec(),
+        })
+    }
+
+    /// Page content `page_ops` drawing form /Fm0, whose own content draws image /Im0 unmarked.
+    fn doc_with_form_drawing_an_image(page_ops: &[u8]) -> Document {
+        let mut doc = minimal_ua1_doc();
+        let mut im = Dict::new();
+        im.set("Type", Object::name("XObject"));
+        im.set("Subtype", Object::name("Image"));
+        im.set("Width", Object::Int(1));
+        im.set("Height", Object::Int(1));
+        im.set("ColorSpace", Object::name("DeviceGray"));
+        im.set("BitsPerComponent", Object::Int(8));
+        doc.objects.insert(30, stream(im, &[0]));
+        let mut form_xo = Dict::new();
+        form_xo.set("Im0", Object::Ref(30));
+        let mut form_res = Dict::new();
+        form_res.set("XObject", Object::Dict(form_xo));
+        let mut form = Dict::new();
+        form.set("Type", Object::name("XObject"));
+        form.set("Subtype", Object::name("Form"));
+        form.set(
+            "BBox",
+            Object::Array(vec![
+                Object::Int(0),
+                Object::Int(0),
+                Object::Int(10),
+                Object::Int(10),
+            ]),
+        );
+        form.set("Resources", Object::Dict(form_res));
+        doc.objects
+            .insert(31, stream(form, b"q 10 0 0 10 0 0 cm /Im0 Do Q"));
+        doc.objects.insert(32, stream(Dict::new(), page_ops));
+        let mut page_xo = Dict::new();
+        page_xo.set("Fm0", Object::Ref(31));
+        let mut page_res = Dict::new();
+        page_res.set("XObject", Object::Dict(page_xo));
+        let page = doc.objects.get_mut(&4).unwrap().as_dict_mut().unwrap();
+        page.set("Resources", Object::Dict(page_res));
+        page.set("Contents", Object::Ref(32));
+        doc
+    }
+
+    #[test]
+    fn form_content_inherits_the_marking_of_its_invocation() {
+        let artifact = doc_with_form_drawing_an_image(b"/Artifact BMC /Fm0 Do EMC");
+        let r = validate(&artifact, Profile::Ua1);
+        assert!(!has_rule(&r, "ua-content-tagged"), "{:?}", r.findings);
+
+        let bare = doc_with_form_drawing_an_image(b"/Fm0 Do");
+        let r = validate(&bare, Profile::Ua1);
+        assert!(has_rule(&r, "ua-content-tagged"), "{:?}", r.findings);
+    }
+
+    fn doc_with_xfa(config: &[u8]) -> Document {
+        let mut doc = minimal_ua1_doc();
+        doc.objects.insert(33, stream(Dict::new(), config));
+        let mut af = Dict::new();
+        af.set("Fields", Object::Array(vec![]));
+        af.set(
+            "XFA",
+            Object::Array(vec![Object::String(b"config".to_vec()), Object::Ref(33)]),
+        );
+        doc.objects
+            .get_mut(&1)
+            .unwrap()
+            .as_dict_mut()
+            .unwrap()
+            .set("AcroForm", Object::Dict(af));
+        doc
+    }
+
+    #[test]
+    fn only_dynamic_xfa_fails_7_15() {
+        let fixed = doc_with_xfa(b"<config><acrobat><acroForm><dynamicRender>forbidden</dynamicRender></acroForm></acrobat></config>");
+        assert!(!has_rule(&validate(&fixed, Profile::Ua1), "ua-xfa"));
+        let unset = doc_with_xfa(b"<config><present/></config>");
+        assert!(!has_rule(&validate(&unset, Profile::Ua1), "ua-xfa"));
+        let dynamic = doc_with_xfa(b"<config><acrobat><acroForm><dynamicRender>required</dynamicRender></acroForm></acrobat></config>");
+        assert!(has_rule(&validate(&dynamic, Profile::Ua1), "ua-xfa"));
+    }
+
     #[test]
     fn minimal_doc_passes() {
         let doc = minimal_ua1_doc();
