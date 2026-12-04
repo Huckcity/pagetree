@@ -9,7 +9,7 @@ https://api.pagetree.dev (GitHub: https://github.com/Huckcity/pagetree).**
 - **Release v0.1.1** (2026-12-03, commit `6d387d5`): https://github.com/Huckcity/pagetree/releases/tag/v0.1.1 with Linux x86_64/aarch64, macOS arm64/x86_64 and Windows binaries plus `SHA256SUMS`; the Linux binary was downloaded, checksum-verified and run. Live from `main` at `dabf7e4` (the v0.1.1 release plus hardening items 7–8): API Fly release v5 (`/healthz` reports `0.1.1`) and Worker version `995ba1bf-9bdf-45a6-8827-e2c82d8a5ead` (WASM checker reports Pagetree 0.1.1). The release binaries are still v0.1.1 and do not have item 8's checker fixes.
 - **Domain**: `pagetree.dev` (Cloudflare Registrar, zone `9c01aba6dcf47f457c008548d15ab6fc`, auto-renew on, WHOIS redaction on).
 - **Cloudflare Worker (`pagetree-site`)**: live at `https://pagetree.dev`, `https://www.pagetree.dev` (301 → apex), and `https://pagetree.algd.store`; KV namespace `pagetree-licences` (`e334d13cfe5f40f3bbbca15a4e428c54`); Email Routing `support@pagetree.dev` and `hello@pagetree.dev` → `adam@algd.store`.
-- **Email Sending**: onboarded 2026-12-03 on `pagetree.dev` (subdomain `a66eee7ef485483a9f8ffe614443899c`, return path `cf-bounce.pagetree.dev`) and on `mail.pagetree.dev` (subdomain `9b76776449ab467d8fdaf1e09d44c947`, return path `cf-bounce.mail.pagetree.dev`); DKIM selector `cf-bounce`, SPF `include:_spf.mx.cloudflare.net`, DMARC `v=DMARC1; p=none; rua=mailto:support@pagetree.dev` on both. MX, SPF and DKIM are published for both (checked 2026-12-03 22:30 UTC). Email preview is off for `pagetree.dev` and on for `mail.pagetree.dev`. Key email is sent from `licence@mail.pagetree.dev`; `licence@pagetree.dev` stays allowed. `licence@pagetree.algd.store` was never onboarded (it could not send) and is not listed. Sends are currently queued and not arriving: `docs/EMAIL-DELIVERY.md`.
+- **Email Sending**: onboarded 2026-12-03 on `pagetree.dev` (subdomain `a66eee7ef485483a9f8ffe614443899c`, return path `cf-bounce.pagetree.dev`) and on `mail.pagetree.dev` (subdomain `9b76776449ab467d8fdaf1e09d44c947`, return path `cf-bounce.mail.pagetree.dev`); DKIM selector `cf-bounce`, SPF `include:_spf.mx.cloudflare.net`, DMARC `v=DMARC1; p=none; rua=mailto:support@pagetree.dev` on both. MX, SPF and DKIM are published for both (checked 2026-12-03 22:30 UTC). Email preview is off for `pagetree.dev` and on for `mail.pagetree.dev`. Key email is sent from `licence@mail.pagetree.dev`; `licence@pagetree.dev` stays allowed. `licence@pagetree.algd.store` was never onboarded (it could not send) and is not listed. Delivery works: a send at 12:55:58 UTC on 4 December reached the inbox 10 s later. The 3 December deferrals and how to trace a send are in `docs/EMAIL-DELIVERY.md`.
 - **Hosted Batch API (`pagetree-api`, Fly.io `iad`, 1 GB RAM)**: live at `https://api.pagetree.dev` (`https://pagetree-api.fly.dev`), Let's Encrypt TLS issued, zero-retention default (`retention: "none"`).
 - **Offline Ed25519 licence public key (`PGT1`)**: `PMH7KfwNVcx-f5tavAbzZ32DUq8sKzDn8POgMaAikK8` (private key stored in encrypted secrets store as `PAGETREE_LICENCE_SIGNING_KEY` and Cloudflare Worker secret `LICENCE_SIGNING_KEY`).
 - **Live Stripe objects (ALGD shared account `acct_1UKO7rISCz7PyaP9`, verified read-only `livemode: true`, `active: true`)**:
@@ -151,41 +151,32 @@ Defects found after v0.1.0 by the Charter §7 parser soak, by checking the live 
    list them, and no element references them, so a screen reader walking the tree skips that
    text. Pagetree keeps reporting it as `ua-mcid-resolve`.
 
-Open: licence email. Every send is accepted with the recipient under `queued`, and no Pagetree
-message had reached `adam@algd.store` by 00:05 UTC on 4 December (first send 18:12 UTC). Cloudflare
-support case **#02468838** (P3) was opened at about 23:50 UTC with the escalation text. The messages are stored
-at Cloudflare and DNS, DMARC, suppressions, quota and reputation check out. The leading lead is
-Cloudflare's "Network Performance Issues in Dallas and Amsterdam" incident (opened 18:25 UTC; the
-recipient's MX is Fastmail in Amsterdam); a Batchmark control from 18:31 UTC arrived at 21:18 UTC.
-Details, message ids and escalation text: `docs/EMAIL-DELIVERY.md`. No customer is affected:
-Stripe shows 0 checkout sessions on all four live payment links, and `/claim` shows a buyer's key
-regardless of email.
+Licence email (resolved 4 December): Fastmail rejected `pagetree.dev` as blacklisted
+(`451 4.7.1`) while the domain was less than about 24 hours old. Every message was deferred and then
+delivered between 00:39 and 04:03 UTC on 4 December. Cloudflare support confirmed this on case
+#02468838. Details and the per-attempt lookup are in `docs/EMAIL-DELIVERY.md`.
 
 ## Next actions (post-v0.1.1 / M2-M4)
 
-1. Licence email: follow Cloudflare case #02468838 and check whether the queued messages (ids in
-   `docs/EMAIL-DELIVERY.md`) arrive. A second transport needs a provider credential Adam has to
-   supply: a Resend API key (`secrets set RESEND_API_KEY`), or a Pagetree-only SES identity and
-   IAM key. The estate's SES keys belong to other products and must not be reused.
-2. Replace eager ToUnicode materialisation with lazy ranges. Diagnosed 2026-12-03: the
+1. Replace eager ToUnicode materialisation with lazy ranges. Diagnosed 2026-12-03: the
    `fuzz_fonts_cmaps` slow units are `CMap::parse` materialising 38,991–50,669 `bf` entries —
    `HashMap<u32, String>::insert` dominates 23 of 35 gdb samples, while `TtFont`, `Cff` and `Type1`
    parse in under 1 µs. One parse costs 345–430 ms in release and ~7 s under ASan. Storing
    `beginbfrange` string ranges as `(lo, hi, base)` and resolving them in a `unicode(code)` lookup
    removes both the `MAX_BF_ENTRIES` cap and the per-parse cost; about 12 call sites across
    `pdfobj`, `pdftext` and `verify` read `bf` today.
-3. J8: on this corpus at most 40.2% of expected leaves can be role-correct, because Span is 59.8%
+2. J8: on this corpus at most 40.2% of expected leaves can be role-correct, because Span is 59.8%
    of the mass and a layout rebuild never emits it (see the error budget in `docs/SCOREBOARD.md`).
    The block-tagged levers are letter and roman-numeral list markers (`Lbl` coverage 0.822),
    `Caption` detection (36 expected leaves, 0 correct) and heading-tier compression (6 tiers
    emitted where publishers use 2–3).
-4. Add real-document checker agreement (Pagetree vs veraPDF verdicts on the tagged originals and
+3. Add real-document checker agreement (Pagetree vs veraPDF verdicts on the tagged originals and
    on the rebuilt outputs) as a scoreboard row, so a disagreement like hardening item 8 fails the
    gate instead of waiting to be noticed.
-5. Hosted Batch is sold as £99/month flat "for up to 10,000 pages a month", but the API does not
+4. Hosted Batch is sold as £99/month flat "for up to 10,000 pages a month", but the API does not
    count pages per key. Counting per licence id (in memory, reset monthly) would let support see
    heavy users; nothing is billed per page.
-6. M4 desktop structure editor (Tauri).
+5. M4 desktop structure editor (Tauri).
 
 ## Open merges
 

@@ -1,127 +1,88 @@
-# Licence email delivery — incident report (2026-12-03)
+# Licence email delivery — incident report (2026-12-03, resolved)
 
-Status: **open.** Every send through Cloudflare Email Sending on account
-`e94a36090777d8eea8968737e7c9ffe8` is accepted with the recipient under `queued` (not
-`delivered`), and no Pagetree message had reached `adam@algd.store` by 00:05 UTC on 4 December,
-about 6 hours after the first send. Cloudflare support case **#02468838** (P3, zones `pagetree.dev`
-and `batchmark.dev`) was opened at about 23:50 UTC on 3 December with the escalation text below.
-The Amsterdam incident was still in "monitoring" at 00:05 UTC. Cloudflare stores the messages (they can be fetched by id), so they were accepted
-into its pipeline; whether they will still be delivered is unknown. No customer is affected:
-Stripe shows 0 checkout sessions on all four live Pagetree payment links (checked 22:30 UTC), and
-a buyer's key is shown on the post-payment `/claim` page regardless of email.
+Status: **resolved.** On 3 December every licence email to `adam@algd.store` was deferred, because
+the recipient's mail server (Fastmail) rejected `pagetree.dev` as blacklisted while the domain was less
+than about 24 hours old. Cloudflare kept retrying, and all eight messages were delivered between 00:39
+and 04:03 UTC on 4 December. A new send at 12:55:58 UTC on 4 December reached the inbox at 12:56:08 UTC.
+No customer was affected: Stripe showed 0 checkout sessions on all four live payment links, and the
+post-payment `/claim` page shows the key regardless of email.
 
-Everything below was re-checked at 22:20–22:40 UTC unless marked otherwise.
+## Cause
 
-## Leading lead: a Cloudflare network incident in Amsterdam
+Fastmail answered every delivery attempt from 18:11 to 23:41 UTC on 3 December with:
 
-Cloudflare's status page has had "Network Performance Issues in Dallas and Amsterdam" open since
-18:25 UTC (minor; "a fix has been implemented and we are monitoring" at 20:34 UTC). The first
-Pagetree send was at 18:12 UTC. The recipient domain's MX is `eu1-smtp.messagingengine.com`
-(Fastmail), and the one delayed message that did arrive was handed to Fastmail's `ams-mx-02` in
-Amsterdam. This is a timing correlation, not proof: the Batchmark control from the same minute
-arrived at 21:18 UTC, while the Pagetree messages had not by 22:37 UTC.
+> `451 4.7.1 <DATA>: Data command rejected: pagetree.dev is blacklisted`
 
-## What the mailbox shows (received headers)
+Cloudflare classifies this reply as `errorCause: blacklist_domain_fastmail`. A 4xx reply is temporary,
+so Cloudflare queued each message and retried it. The listing names the registrable domain, so mail from
+the `mail.pagetree.dev` subdomain was rejected the same way. The first accepted delivery came at
+00:39:11 UTC on 4 December. `pagetree.dev` was registered at 00:23:02 UTC on 3 December (RDAP), so the
+block lifted at about 24 hours after registration.
 
-| message | `Date:` header | handed to Fastmail | delay | return path |
-|---|---|---|---|---|
-| Stowproof test, 30 Nov | 21:19:33 | 21:19:41 | 8 s | `cf-bounce.stowproof.com` |
-| Unpane test, 29–30 Nov | 29 Nov 15:57:01 | 30 Nov 22:06:40 | 30 h | `cf-bounce.unpane.com` |
-| Batchmark test, 2 Dec | 20:49:13 | 20:49:20 | 7 s | SRS via `batchmark.dev` |
-| Batchmark control, 3 Dec | 18:31:03 | 21:18:50 | 2 h 48 min | `cf-bounce.mail.batchmark.dev` |
+`batchmark.dev` followed the same pattern. It was registered at 20:43 UTC on 2 December, its control
+send at 18:31 UTC on 3 December was rejected as blacklisted five times, and it was delivered at 21:18 UTC,
+24 h 35 min after registration. Fastmail did not say which list it uses, and Spamhaus refuses lookups
+from this machine's resolver, so the list itself is not identified. URIBL does not list `pagetree.dev`.
 
-So the same `cf-bounce` path has delivered in seconds and in hours; long delays have happened
-before (Unpane, 29 Nov). All four passed DKIM for both the sending domain and
-`cloudflare-email.net`.
+The same send to a Gmail address (18:31:03 UTC, `<il0N62ugdLC3fRziHlIzyeEIJWh4A9m50cV5@pagetree.dev>`)
+was delivered on the first attempt.
 
-## Sends from this incident
+Cloudflare's "Network Performance Issues in Dallas and Amsterdam" incident, opened at 18:25 UTC, was a
+coincidence and not the cause. Cloudflare support confirmed the cause on case #02468838.
 
-Message ids were looked up with `GET /accounts/{id}/email/sending/messages/{message_id}`, where
-the id **includes its angle brackets, URL-encoded** (`%3C…%40…%3E`). Without the brackets every
-lookup answers `404 email.message.error.message_not_found`, which is what an earlier session saw
-and misread as "not stored". "Stored" means Email preview kept a copy (preview is on for
-`mail.pagetree.dev` and `mail.batchmark.dev`; it was switched off for `pagetree.dev` at
-20:48:07 UTC).
+## What `queued` means
 
-| `Date:` (UTC) | transport | from | to | message id | stored |
-|---|---|---|---|---|---|
-| ~18:12 | `wrangler email sending send` | `licence@pagetree.dev` | `adam@algd.store` | not captured | — |
-| 18:28:14 | REST | `licence@pagetree.dev` | `adam@algd.store` | `<JDzFSMKmDWp7ZtCpikB6BTcocO5Gs3zEr4R8@pagetree.dev>` | yes |
-| 18:31:03 | REST | `licence@pagetree.dev` | `adam.p.gibbons@gmail.com` | `<il0N62ugdLC3fRziHlIzyeEIJWh4A9m50cV5@pagetree.dev>` | yes |
-| 18:31:03 | REST (control) | `licence@mail.batchmark.dev` | `adam@algd.store` | `<f06ZsY0qtpaVLKx91phMjbQb3Rf7K8s1pVdT@mail.batchmark.dev>` | yes — arrived 21:18:50 |
-| 20:48:12 | REST | `licence@pagetree.dev` | `adam@algd.store` | `<cE4TqqmWn0rbEQGOMm3erNxaG6D23V2dj3hn@pagetree.dev>` | yes |
-| ~20:49 | Workers `send_email` binding | `licence@pagetree.dev` | `adam@algd.store` | `<fnnpkBEsiA4bLaXqSg7f9uoOPRRgCIHvphip@pagetree.dev>` | no (preview off) |
-| ~20:50 | REST | `licence@pagetree.dev` | `adam@algd.store` | `<gP31xKLdLIiYSM2J6u6EocjDUcrprtBsVJ6c@pagetree.dev>` | no (preview off) |
-| 20:51:54 | REST, subdomain sender | `licence@mail.pagetree.dev` | `adam@algd.store` | `<pz1VYfZxNOlXPDUC9n9He7dwsWLH3IKFJnrO@mail.pagetree.dev>` | yes |
-| 21:52:13 | REST, subdomain sender | `licence@mail.pagetree.dev` | `adam@algd.store` | `<rUZ7t0Bb7VHlY2mkHYfBXI4wRFvkVbeU8PDU@mail.pagetree.dev>` | yes |
-| 22:37:47 | REST, subdomain sender | `licence@mail.pagetree.dev` | `adam@algd.store` | `<wVCf9VRtbbDthFBWDVxO5YvtG6eAOpLnhL10@mail.pagetree.dev>` | — |
+Cloudflare Email Sending answers `delivered` only when the receiving server accepts the message during
+the API call. Otherwise it answers `queued` and retries. The 12:55 UTC check on 4 December was answered
+`queued` and still arrived 10 seconds later, so `queued` alone is not a fault.
 
-Times marked `~` come from an earlier session's notes and could not be re-checked. The Gmail
-recipient could not be checked from here: this session has no access to that mailbox, and a
-throwaway test inbox was not allowed. Fetching a stored message by id returns its raw source only,
-not its delivery attempts.
+## Where to see each attempt
 
-## Checked and not the cause
+The GraphQL Analytics dataset `emailSendingAdaptive` (account `e94a36090777d8eea8968737e7c9ffe8`) has
+one row per attempt with `status`, `errorCause`, `errorDetail` (the receiving server's reply),
+`messageId` and `sendingDomain`:
 
-| hypothesis | check | result |
-|---|---|---|
-| DNS records missing | `cf email-sending subdomains dns status` on both subdomains; `dig` against 1.1.1.1 | MX, SPF (`include:_spf.mx.cloudflare.net`) and DKIM (`cf-bounce._domainkey`) present on both |
-| DMARC rejecting | `dig _dmarc.pagetree.dev`, `_dmarc.mail.pagetree.dev` | both `p=none` |
-| Suppression list | `GET …/email/sending/suppressions` | empty |
-| Quota | `cf email-sending limits get` | 100/day (it read 200/day earlier today), `usage.sent` 0, `recipient_mode: arbitrary` |
-| Reputation hold | `cf email-sending reputation get` | `healthy`, `grace_started_at: null` |
-| Email preview holding mail | Cloudflare docs: preview only stores a copy for the Activity log | not a hold |
-| Recipient mailbox | Fastmail JMAP search over all mailboxes | receives other mail; the Batchmark control arrived |
+```bash
+cat > /tmp/q.json <<'EOF'
+{"query":"{ viewer { accounts(filter:{accountTag:\"e94a36090777d8eea8968737e7c9ffe8\"}) { emailSendingAdaptive(limit: 200, orderBy:[datetime_ASC], filter:{datetime_geq:\"2026-12-04T00:00:00Z\"}) { datetime status sendingDomain messageId errorCause errorDetail } } } }"}
+EOF
+secrets run CF_API_TOKEN=CLOUDFLARE_TOKEN -- sh -c 'curl -s https://api.cloudflare.com/client/v4/graphql \
+  -H "Authorization: Bearer $CF_API_TOKEN" -H "content-type: application/json" --data @/tmp/q.json'
+```
 
-`usage.sent` has stayed 0 through every accepted send, including the Batchmark control that was
-delivered, so it does not track deliveries and says nothing either way.
+`GET /accounts/{id}/email/sending/messages/{message_id}` returns only the stored raw message (Email
+preview), not its attempts. The id must include its angle brackets, URL-encoded (`%3C…%40…%3E`).
 
-## Escalation text for Cloudflare
-
-> Account `e94a36090777d8eea8968737e7c9ffe8`, Email Sending. Since 2026-12-03 18:12 UTC every send
-> to a Fastmail-hosted recipient (MX `eu1-smtp.messagingengine.com`) is answered with the recipient
-> under `queued`. A send from `mail.batchmark.dev` at 18:31 UTC was handed to the recipient's MX at
-> 21:18 UTC (2 h 48 min); sends from `pagetree.dev` and `mail.pagetree.dev` between 18:28 and 22:37
-> UTC had not arrived by 22:37 UTC. The messages are stored (retrievable by id), DNS for both
-> sending subdomains is complete, the suppression list is empty and reputation is `healthy`. Is
-> this related to the Amsterdam network incident opened at 18:25 UTC, what decides `queued`
-> instead of `delivered`, and is there a way to see a queued message's delivery attempts? Message
-> ids: the stored ids in the table above.
-
-## Reproduce
+## Send a probe
 
 ```bash
 secrets run CF_API_TOKEN=CLOUDFLARE_TOKEN -- sh -c '
 curl -s -X POST https://api.cloudflare.com/client/v4/accounts/e94a36090777d8eea8968737e7c9ffe8/email/sending/send \
   -H "Authorization: Bearer $CF_API_TOKEN" -H "content-type: application/json" \
-  -d "{\"to\":\"adam@algd.store\",\"from\":{\"address\":\"licence@pagetree.dev\",\"name\":\"Pagetree\"},\"subject\":\"probe\",\"text\":\"probe\"}"'
-cf email-sending limits get
+  -d "{\"to\":\"adam@algd.store\",\"from\":{\"address\":\"licence@mail.pagetree.dev\",\"name\":\"Pagetree\"},\"subject\":\"probe\",\"text\":\"probe\"}"'
 ```
 
-## What changed on our side
+## Sending setup
 
-- `_dmarc.pagetree.dev` and `_dmarc.mail.pagetree.dev` are `v=DMARC1; p=none; rua=mailto:support@pagetree.dev`
-  (the estate rule: never `p=reject` before SPF/DKIM alignment is verified in received headers).
-- `preview_enabled` is off for `pagetree.dev` and on for `mail.pagetree.dev` (the sender in use).
-- `mail.pagetree.dev` is onboarded as a second sending subdomain, and key email now goes from
-  `licence@mail.pagetree.dev` — the estate rule is to send from a subdomain, never the apex, so the
-  sending reputation stays clear of the apex that also carries Email Routing. `licence@pagetree.dev`
-  remains an allowed sender.
-- `/api/health` reports `licences_issued`, `email_accepted` and `email_failed`. They count what the
-  provider accepted since they were added on 2026-12-03, never deliveries.
-- The Stripe webhook (`we_1UiO09ISCz7PyaP9fEGV7tCA`, enabled, live, listening for
-  `checkout.session.completed` among others) never fails because of email: the licence is issued and
-  stored first, and a failed send is recorded as `email_failed:<session>`. The handler answers 200
-  either way, so Stripe does not retry on its own; a manual redelivery from the Stripe dashboard
-  retries the send, and the buyer can also use `/lost`.
+- Key email is sent from `licence@mail.pagetree.dev`, replies go to `support@pagetree.dev`. Sending
+  from a subdomain keeps the sending reputation clear of the apex, which also carries Email Routing.
+  `licence@pagetree.dev` remains an allowed sender.
+- `_dmarc.pagetree.dev` and `_dmarc.mail.pagetree.dev` are `v=DMARC1; p=none; rua=mailto:support@pagetree.dev`.
+  MX, SPF (`include:_spf.mx.cloudflare.net`) and DKIM (`cf-bounce._domainkey`) are published for both.
+  The suppression list is empty and reputation is `healthy`.
+- `preview_enabled` is off for `pagetree.dev` and on for `mail.pagetree.dev`.
+- `/api/health` reports `licences_issued`, `email_accepted` and `email_failed`. `email_accepted` counts
+  sends the provider accepted, including queued ones, never deliveries.
+- The Stripe webhook (`we_1UiO09ISCz7PyaP9fEGV7tCA`) never fails because of email: the licence is
+  issued and stored first, and a failed send is recorded as `email_failed:<session>`. The handler
+  answers 200 either way, so Stripe does not retry by itself. A manual redelivery from the Stripe
+  dashboard retries the send, and the buyer can also use `/lost`.
 
 ## Operator runbook
 
-1. `curl -s https://pagetree.dev/api/health` — compare `licences_issued` with `email_accepted`.
-2. If `email_accepted` grows while buyers report no mail, the provider is at fault: re-run the
-   reproduction above and escalate with the message ids.
+1. `curl -s https://pagetree.dev/api/health`: compare `licences_issued` with `email_accepted`.
+2. If a buyer reports no email, look the send up in `emailSendingAdaptive` (above). A 4xx
+   `errorDetail` means the receiving server is deferring it and Cloudflare is retrying. A 5xx means it
+   was refused, so send the key from `/claim?session_id=…` or `/lost` by another route.
 3. A buyer who has lost the post-payment page can still be served from `/claim?session_id=…`; the key
    is stored in KV under `p:<licence id>` and `b:<email hash>`.
-4. Before trusting delivery again, send one probe and read the received headers:
-   `Authentication-Results` must show `spf=pass` and `dkim=pass` aligned to `pagetree.dev`; only then
-   tighten DMARC from `p=none`.
