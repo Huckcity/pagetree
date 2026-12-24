@@ -36,20 +36,16 @@ fn env_u64(key: &str, default: u64) -> u64 {
 #[tokio::main]
 async fn main() -> ExitCode {
     // Live-key guard MUST execute before binding any socket.
-    let mode = match validate_stripe_env_from_process() {
-        Ok(m) => m,
-        Err(msg) => {
-            eprintln!("pagetree-api startup aborted: {msg}");
-            return ExitCode::from(2);
-        }
-    };
+    if let Err(msg) = validate_stripe_env_from_process() {
+        eprintln!("pagetree-api startup aborted: {msg}");
+        return ExitCode::from(2);
+    }
 
     let keys_raw = std::env::var("PAGETREE_API_KEYS").unwrap_or_default();
     let keys = ApiKeyStore::from_env_str(&keys_raw);
     let configured_keys = keys.len();
 
     let config = ApiConfig {
-        mode: mode.to_string(),
         max_upload_bytes: env_usize("PAGETREE_MAX_UPLOAD_BYTES", DEFAULT_MAX_UPLOAD_BYTES),
         rate_limit_per_min: env_u32("PAGETREE_RATE_LIMIT_PER_MIN", DEFAULT_RATE_LIMIT_PER_MIN),
         rate_limit_window: Duration::from_secs(60),
@@ -67,11 +63,12 @@ async fn main() -> ExitCode {
         }
     };
 
+    let licence_auth = std::env::var("PAGETREE_LICENCE_AUTH").map_or(true, |v| v != "off");
     eprintln!(
-        "pagetree-api v{} starting bind={} mode={} retention=none max_upload_bytes={} rate_limit_per_min={} configured_keys={}",
+        "pagetree-api v{} starting bind={} licence_auth={} retention=none max_upload_bytes={} rate_limit_per_min={} configured_keys={}",
         env!("CARGO_PKG_VERSION"),
         addr,
-        config.mode,
+        licence_auth,
         config.max_upload_bytes,
         config.rate_limit_per_min,
         configured_keys,
@@ -79,11 +76,27 @@ async fn main() -> ExitCode {
 
     // Hosted Batch subscribers authenticate with the PGT1 key from their claim page.
     let mut state = AppState::new(config, keys);
-    if std::env::var("PAGETREE_LICENCE_AUTH").map_or(true, |v| v != "off") {
+    if licence_auth {
         let licences = LicenceAuth::production();
         let url = std::env::var("PAGETREE_REVOKED_URL")
             .unwrap_or_else(|_| pagetree_api::licence_auth::DEFAULT_REVOKED_URL.to_string());
-        licences.spawn_revocation_refresh(url, Duration::from_secs(300));
+        // The machine stops when idle, so load the list before serving: otherwise the first
+        // requests after a cold start would accept a revoked key. If the site is down, start
+        // anyway after a few seconds and retry soon, so paying subscribers are not locked out.
+        let first = licences.refresh_revocations(&url);
+        if tokio::time::timeout(Duration::from_secs(4), first)
+            .await
+            .is_err()
+        {
+            eprintln!("pagetree-api revocation list not loaded within 4s; retrying in background");
+        }
+        let every = Duration::from_secs(300);
+        let first_delay = if licences.revocations_loaded() {
+            every
+        } else {
+            Duration::from_secs(5)
+        };
+        licences.spawn_revocation_refresh(url, first_delay, every);
         state = state.with_licences(licences);
     }
     let app = build_router(state);

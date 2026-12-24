@@ -21,7 +21,8 @@ pub const DEFAULT_REVOKED_URL: &str = "https://pagetree.dev/api/licence/revoked"
 #[derive(Clone, Debug)]
 pub struct LicenceAuth {
     public_key: String,
-    revoked: Arc<RwLock<HashSet<String>>>,
+    /// `None` until a list has been loaded.
+    revoked: Arc<RwLock<Option<HashSet<String>>>>,
 }
 
 impl LicenceAuth {
@@ -34,15 +35,25 @@ impl LicenceAuth {
     pub fn with_public_key(public_key_b64url: &str) -> Self {
         Self {
             public_key: public_key_b64url.to_string(),
-            revoked: Arc::new(RwLock::new(HashSet::new())),
+            revoked: Arc::new(RwLock::new(None)),
         }
     }
 
     /// Replace the revocation list.
     pub fn set_revoked<I: IntoIterator<Item = String>>(&self, ids: I) {
         if let Ok(mut set) = self.revoked.write() {
-            *set = ids.into_iter().collect();
+            *set = Some(ids.into_iter().collect());
         }
+    }
+
+    /// Whether these are the keys sold through the live payment links.
+    pub fn is_production(&self) -> bool {
+        self.public_key == licence::PUBLIC_KEY_B64URL
+    }
+
+    /// Whether a revocation list has been loaded since start-up.
+    pub fn revocations_loaded(&self) -> bool {
+        self.revoked.read().is_ok_and(|r| r.is_some())
     }
 
     /// The tenant for a valid, unrevoked Hosted Batch key; `None` for anything else.
@@ -54,25 +65,35 @@ impl LicenceAuth {
         if info.kind != "api" || info.id.is_empty() {
             return None;
         }
-        let revoked = self.revoked.read().ok()?.contains(&info.id);
+        let revoked = self
+            .revoked
+            .read()
+            .ok()?
+            .as_ref()
+            .is_some_and(|ids| ids.contains(&info.id));
         (!revoked).then(|| AuthenticatedTenant {
             tenant_id: format!("licence:{}", info.id),
         })
     }
 
-    /// Refresh the revocation list from `url` now and then every `every`. A failed fetch keeps
-    /// the last list, so a brief site outage does not lock paying subscribers out.
-    pub fn spawn_revocation_refresh(&self, url: String, every: Duration) {
+    /// Fetch the revocation list from `url` once. A failed fetch keeps the last list, so a brief
+    /// site outage does not lock paying subscribers out.
+    pub async fn refresh_revocations(&self, url: &str) {
+        let url = url.to_string();
+        match tokio::task::spawn_blocking(move || fetch_revoked(&url)).await {
+            Ok(Ok(ids)) => self.set_revoked(ids),
+            Ok(Err(e)) => eprintln!("pagetree-api revocation list refresh failed: {e}"),
+            Err(e) => eprintln!("pagetree-api revocation list task failed: {e}"),
+        }
+    }
+
+    /// Refresh the revocation list from `url` every `every`, starting after `first_delay`.
+    pub fn spawn_revocation_refresh(&self, url: String, first_delay: Duration, every: Duration) {
         let this = self.clone();
         tokio::spawn(async move {
+            tokio::time::sleep(first_delay).await;
             loop {
-                let u = url.clone();
-                let fetched = tokio::task::spawn_blocking(move || fetch_revoked(&u)).await;
-                match fetched {
-                    Ok(Ok(ids)) => this.set_revoked(ids),
-                    Ok(Err(e)) => eprintln!("pagetree-api revocation list refresh failed: {e}"),
-                    Err(e) => eprintln!("pagetree-api revocation list task failed: {e}"),
-                }
+                this.refresh_revocations(&url).await;
                 tokio::time::sleep(every).await;
             }
         });
@@ -142,7 +163,9 @@ mod auth_tests {
         let other = SigningKey::from_bytes(&[3u8; 32]);
         assert!(auth.verify_token(&key(&other, "api", "lic123")).is_none());
         // Revoked keys stop working.
+        assert!(!auth.revocations_loaded());
         auth.set_revoked(["lic123".to_string()]);
+        assert!(auth.revocations_loaded());
         assert!(auth.verify_token(&api).is_none());
     }
 
