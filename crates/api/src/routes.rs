@@ -33,7 +33,6 @@ pub const DEFAULT_MAX_BATCH_FILES: usize = 100;
 /// Runtime configuration for the hosted API.
 #[derive(Clone, Debug)]
 pub struct ApiConfig {
-    pub mode: String,
     pub max_upload_bytes: usize,
     pub rate_limit_per_min: u32,
     pub rate_limit_window: Duration,
@@ -45,7 +44,6 @@ pub struct ApiConfig {
 impl Default for ApiConfig {
     fn default() -> Self {
         Self {
-            mode: "test".to_string(),
             max_upload_bytes: DEFAULT_MAX_UPLOAD_BYTES,
             rate_limit_per_min: DEFAULT_RATE_LIMIT_PER_MIN,
             rate_limit_window: Duration::from_secs(60),
@@ -99,7 +97,10 @@ pub struct HealthResponse {
     pub ok: bool,
     pub service: String,
     pub version: String,
+    /// `live` when keys sold through the live payment links are accepted, else `test`.
     pub mode: String,
+    /// Whether the published revocation list has been loaded since start-up.
+    pub revocations_loaded: bool,
     pub retention: String,
     pub max_upload_bytes: usize,
 }
@@ -338,11 +339,14 @@ async fn auth_and_rate_limit(
 }
 
 async fn handle_healthz(State(state): State<AppState>) -> Json<HealthResponse> {
+    let licences = state.licences.as_ref();
+    let live = licences.is_some_and(|l| l.is_production());
     Json(HealthResponse {
         ok: true,
         service: "pagetree-api".to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
-        mode: state.config.mode.clone(),
+        mode: if live { "live" } else { "test" }.to_string(),
+        revocations_loaded: licences.is_some_and(|l| l.revocations_loaded()),
         retention: "none".to_string(),
         max_upload_bytes: state.config.max_upload_bytes,
     })

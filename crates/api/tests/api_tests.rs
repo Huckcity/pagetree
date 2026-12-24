@@ -155,6 +155,26 @@ async fn healthz_returns_200_and_zero_retention() {
 }
 
 #[tokio::test]
+async fn healthz_reports_live_when_production_keys_are_accepted() {
+    let licences = pagetree_api::LicenceAuth::production();
+    licences.set_revoked(["refunded".to_string()]);
+    let app = build_router(test_state(ApiConfig::default()).with_licences(licences));
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/healthz")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body = read_body_bytes(resp).await;
+    let health: HealthResponse = serde_json::from_slice(&body).expect("valid health json");
+    assert_eq!(health.mode, "live");
+    assert!(health.revocations_loaded);
+}
+
+#[tokio::test]
 async fn check_enforces_bearer_auth_and_validates_ua1_and_ua2() {
     let app = build_router(test_state(ApiConfig::default()));
     let pdf = make_synthetic_pdf(1, "Auth Check", false);
