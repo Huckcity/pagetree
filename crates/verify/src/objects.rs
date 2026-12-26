@@ -378,7 +378,9 @@ fn walk_field(
                 continue;
             };
             let ks = name_of(doc, kd.get("Subtype").unwrap_or(&Object::Null)).unwrap_or_default();
-            if ks == "Widget" {
+            // A kid with its own partial name is a field, even when its widget is merged into it
+            // (ISO 32000-1 12.7.3.1). XFA-made forms nest those under groups that have no /FT.
+            if ks == "Widget" && !kd.has("T") {
                 widgets.push(kd);
             } else if kd.has("FT") || kd.has("T") || kd.has("Kids") {
                 child_fields.push(k);
