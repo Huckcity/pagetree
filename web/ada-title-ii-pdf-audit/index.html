@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PDF audit for ADA Title II: find which files on your site to fix — Pagetree</title>
+<meta name="description" content="Cities and counties of 50,000 people or more must meet WCAG 2.1 AA by April 26, 2027. Get a spreadsheet of every PDF on your website, what is wrong with it and which ones residents still use. $490 for one site.">
+<link rel="canonical" href="https://pagetree.dev/ada-title-ii-pdf-audit/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<div class="wrap">
+<header class="top">
+  <a class="brand" href="/">
+    <svg viewBox="0 0 64 64" aria-hidden="true">
+      <rect x="6" y="4" width="52" height="56" rx="2" fill="#f5f3ec" stroke="#141b24" stroke-width="3.5"/>
+      <path d="M42 4v14h16" fill="none" stroke="#141b24" stroke-width="3"/>
+      <path d="M20 18v28M20 26h14M20 36h20M20 46h12" fill="none" stroke="#0d5c50" stroke-width="3.5" stroke-linecap="square"/>
+      <rect x="16" y="14" width="8" height="8" fill="#141b24"/>
+      <rect x="34" y="22" width="8" height="8" fill="#0d5c50"/>
+      <rect x="40" y="32" width="8" height="8" fill="#0d5c50"/>
+      <rect x="32" y="42" width="8" height="8" fill="#0d5c50"/>
+    </svg>
+    <span class="brand-name">Pagetree</span>
+    <span class="brand-tag">ISO 14289</span>
+  </a>
+  <nav class="primary" aria-label="Primary">
+    <a href="/#checker">Checker</a>
+    <a href="/#evidence">Evidence</a>
+    <a href="/docs/">Docs</a>
+    <a href="/reproduce/">Reproduce</a>
+    <a href="/migrate/">Migrate</a>
+    <a href="/ada-title-ii-pdf-audit/" aria-current="page">City audits</a>
+    <a href="/#pricing">Pricing</a>
+  </nav>
+</header>
+
+<main id="main">
+<section class="hero">
+  <div class="eyebrow">ADA Title II · WCAG 2.1 AA · Cities, counties and school districts</div>
+  <h1>Which PDFs on your website have to be fixed by April 2027?</h1>
+  <p class="lede">State and local governments serving 50,000 people or more must meet WCAG 2.1 AA by April 26, 2027. Older PDFs can be exempt, unless residents still use them to apply for something, get a service or take part in one. We read your public website, check every PDF we find and send you a spreadsheet that shows which files need work first.</p>
+  <p><a class="btn primary" href="mailto:support@pagetree.dev?subject=PDF%20audit%3A%20free%2025-file%20check&amp;body=Website%20address%3A%20%0AOrganization%3A%20">Ask for a free 25-file check</a></p>
+  <div class="proof-strip">
+    <div class="proof-metric"><strong>82%</strong><span>of the 358 PDFs we checked on 11 US city websites had at least one accessibility problem a machine can see</span></div>
+    <div class="proof-metric"><strong>9 of 21</strong><span>fillable forms had fields with no name, so a screen reader can't say what to type in them</span></div>
+    <div class="proof-metric"><strong>1 in 4</strong><span>files had no tags at all, so headings, lists and tables don't exist for a screen reader</span></div>
+  </div>
+</section>
+
+<section>
+  <div class="eyebrow">What you get</div>
+  <h2>One row per PDF, with the service documents at the top.</h2>
+  <p class="sub">These rows come from real city files. We left out the city names and shortened the titles.</p>
+  <div class="table-wrap">
+    <table class="data">
+      <thead><tr><th>Document</th><th class="num">Pages</th><th class="num">Form fields</th><th>Problems found</th><th>WCAG</th><th>What to do</th></tr></thead>
+      <tbody>
+        <tr><td>Employment complaint packet</td><td class="num">15</td><td class="num">78</td><td>Unnamed form fields; figures without alt text; no title; no language</td><td class="mono">1.1.1 2.4.2 3.1.1 4.1.2</td><td><strong>Fix first.</strong> Residents file with it</td></tr>
+        <tr><td>Tax exemption form</td><td class="num">1</td><td class="num">0</td><td>A scan with no text; no tags; no title; no language</td><td class="mono">1.1.1 1.3.1 2.4.2 3.1.1</td><td><strong>Rebuild</strong> from the source file or as a web form</td></tr>
+        <tr><td>Open records request form</td><td class="num">1</td><td class="num">0</td><td>No tags; no language</td><td class="mono">1.3.1 3.1.1</td><td><strong>Fix first.</strong> Residents request records with it</td></tr>
+        <tr><td>Residential permit application</td><td class="num">1</td><td class="num">0</td><td>Figures without alt text; no title</td><td class="mono">1.1.1 2.4.2</td><td><strong>Fix first.</strong> Needed to apply for a permit</td></tr>
+        <tr><td>2011 budget</td><td class="num">40</td><td class="num">0</td><td>No tags; no title; no language</td><td class="mono">1.3.1 2.4.2 3.1.1</td><td><strong>Likely exempt</strong> if nobody needs it for a service. Your ADA coordinator decides</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="grid-2">
+    <div class="panel">
+      <div class="panel-tag">In the spreadsheet</div>
+      <h3>Enough to plan the work and ask for quotes</h3>
+      <p>Each row has the file's address, the page that links to it, page count, dates, number of form fields, the problems, and the WCAG success criteria they fall under. Remediation firms price by the page, so the page counts let you compare quotes and leave out what you can archive.</p>
+    </div>
+    <div class="panel">
+      <div class="panel-tag">In the summary</div>
+      <h3>Two pages your ADA coordinator can use</h3>
+      <p>The totals, the documents to fix first, the ones that look like candidates for the older-document exception, and the faults that repeat because of one template or one export setting. Correcting the template stops new files arriving with the same fault.</p>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="eyebrow">What we found · December 26, 2026</div>
+  <h2>358 PDFs from 11 city websites.</h2>
+  <p class="sub">We took up to 40 PDFs at random from the ones we could reach on each site: 8,934 pages in all.</p>
+  <div class="table-wrap">
+    <table class="data">
+      <thead><tr><th>Problem</th><th>WCAG 2.1</th><th class="num">Files</th><th class="num">Share</th><th>What it means for a resident</th></tr></thead>
+      <tbody>
+        <tr><td>No document title</td><td class="mono">2.4.2</td><td class="num">162</td><td class="num">45%</td><td>The screen reader has no title to announce, and often falls back to a file name</td></tr>
+        <tr><td>Tagged figures without alt text</td><td class="mono">1.1.1</td><td class="num">137</td><td class="num">38%</td><td>A chart, map or logo is announced as a graphic and nothing more</td></tr>
+        <tr><td>No document language</td><td class="mono">3.1.1</td><td class="num">129</td><td class="num">36%</td><td>Text can be read out with the wrong pronunciation</td></tr>
+        <tr><td>No tags</td><td class="mono">1.3.1</td><td class="num">92</td><td class="num">26%</td><td>No headings to jump between, and tables read as loose words</td></tr>
+        <tr><td>Form fields without a name</td><td class="mono">4.1.2</td><td class="num">9</td><td class="num">3%</td><td>"Edit text, blank", with no clue what belongs there. This is 9 of the 21 fillable forms</td></tr>
+        <tr><td>Scans with no text</td><td class="mono">1.1.1</td><td class="num">8</td><td class="num">2%</td><td>Nothing is read out at all</td></tr>
+        <tr><td><strong>At least one of these</strong></td><td></td><td class="num"><strong>294</strong></td><td class="num"><strong>82%</strong></td><td></td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="callout">
+    <h3>How we checked, and what the sample can't tell you</h3>
+    <p>We compared our results with <a href="https://verapdf.org/">veraPDF 1.30.4</a>, the open-source PDF validator. It could read 357 of the 358 files, and on every one of those the two agreed about missing tags, missing alt text and unnamed fields. The comparison also exposed a fault in our checker, which missed the unnamed fields in one tax form; we fixed it before counting. For titles we are stricter: 36 files carry an empty title, which veraPDF accepts and we report.</p>
+    <p>The cities are ones whose websites let our reader in, so they aren't a random sample of all US cities. On some sites we read only part of the pages. The scripts obey robots.txt, ask for one page a second and stop when a site refuses.</p>
+  </div>
+</section>
+
+<section>
+  <div class="eyebrow">The rule</div>
+  <h2>Who has to do what, and by when.</h2>
+  <div class="table-wrap">
+    <table class="data">
+      <thead><tr><th>Who</th><th>Deadline</th></tr></thead>
+      <tbody>
+        <tr><td>State and local governments with a population of 50,000 or more</td><td class="mono">April 26, 2027</td></tr>
+        <tr><td>Populations under 50,000, and special district governments</td><td class="mono">April 26, 2028</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="sub">The Department of Justice moved both dates back in an interim final rule published on April 20, 2026. Guides written before then still show 2026 and 2027.</p>
+  <div class="grid-2">
+    <div class="panel">
+      <div class="panel-tag">Can be exempt</div>
+      <h3>Older documents nobody needs for a service</h3>
+      <p>PDF, word processing, spreadsheet and presentation files that were on your site before your deadline usually don't have to meet WCAG 2.1 AA.</p>
+    </div>
+    <div class="panel">
+      <div class="panel-tag">Never exempt by age</div>
+      <h3>Anything people still use</h3>
+      <p>The exception doesn't cover a document that is currently used to apply for, access or take part in a service, program or activity. A business license application posted in 2020 and still in use has to be accessible.</p>
+    </div>
+  </div>
+  <p class="note">Sources: the Department of Justice's <a href="https://www.ada.gov/resources/2024-03-08-web-rule/">fact sheet on the web rule</a> and its <a href="https://www.ada.gov/resources/small-entity-compliance-guide/">compliance guide for small entities</a>, read on December 26, 2026.</p>
+</section>
+
+<section id="price">
+  <div class="eyebrow">Price</div>
+  <h2>A fixed price for one website.</h2>
+  <div class="pricing-grid">
+    <div class="tier">
+      <h3>First look</h3>
+      <div class="tier-price">Free</div>
+      <div class="tier-cadence">25 PDFs from your site</div>
+      <ul>
+        <li>The same spreadsheet for 25 files we pick at random</li>
+        <li>A count of the PDFs we could find</li>
+        <li>A firm price if your site is larger than the standard audit</li>
+      </ul>
+      <a class="btn secondary" href="mailto:support@pagetree.dev?subject=PDF%20audit%3A%20free%2025-file%20check&amp;body=Website%20address%3A%20%0AOrganization%3A%20">Ask for a free check</a>
+    </div>
+    <div class="tier featured">
+      <h3>Website PDF audit</h3>
+      <div class="tier-price">$490 <small>one-time</small></div>
+      <div class="tier-cadence">One website, up to 1,000 PDFs</div>
+      <ul>
+        <li>Every public PDF we can reach, checked and sorted</li>
+        <li>The spreadsheet and the two-page summary</li>
+        <li>One repeat check of the same files after you have fixed them</li>
+      </ul>
+      <a class="btn primary" href="mailto:support@pagetree.dev?subject=Website%20PDF%20audit&amp;body=Website%20address%3A%20%0AOrganization%3A%20%0AAbout%20how%20many%20PDFs%3A%20">Order by email</a>
+    </div>
+    <div class="tier">
+      <h3>Do it yourself</h3>
+      <div class="tier-price">$0</div>
+      <div class="tier-cadence">Open-source checker</div>
+      <ul>
+        <li>Check a file in your browser, with nothing uploaded</li>
+        <li>Check a folder from the command line</li>
+        <li>Commercial licences for repairing files in bulk</li>
+      </ul>
+      <a class="btn secondary" href="/#checker">Open the checker</a>
+    </div>
+  </div>
+  <p class="note">We agree the scope by email before you pay. Only public pages are read, and we delete the copies of your files 30 days after the repeat check, or sooner if you ask.</p>
+</section>
+
+<section>
+  <div class="eyebrow">Before you order</div>
+  <h2>What an audit like this can and can't do.</h2>
+  <details class="faq-item">
+    <summary>Does a clean result mean the document meets WCAG 2.1 AA?</summary>
+    <p>No. Software can see that a figure has alt text, and a person has to judge whether the text is right. The same goes for reading order, color contrast and whether a heading is really a heading. The audit tells you where the certain failures are, so people spend their time on the rest.</p>
+  </details>
+  <details class="faq-item">
+    <summary>Will you decide which documents are exempt?</summary>
+    <p>We mark the likely ones from the form fields, the wording of the link and the title. Whether a document is still used for a service is your call, and your ADA coordinator or attorney should make it. The report isn't legal advice.</p>
+  </details>
+  <details class="faq-item">
+    <summary>Can you fix the files too?</summary>
+    <p>Pagetree can add tags, a title, a language and field names in bulk, and a person has to review the result. On real documents its automatic tags matched the publisher's own about 41% of the time, so for important forms we recommend rebuilding from the source file or using a remediation firm. Ask us and we'll say which of your files suit which route.</p>
+  </details>
+  <details class="faq-item">
+    <summary>Our website blocks automated readers. Can you still do it?</summary>
+    <p>Yes, if you allow our reader by its name, PagetreeAudit, or send us the files or a list of addresses.</p>
+  </details>
+  <details class="faq-item">
+    <summary>Who does the work?</summary>
+    <p>Pagetree is made by ALGD LTD, a company in Northern Ireland. The checks are run by software and the reports are written with AI. Email <a href="mailto:support@pagetree.dev">support@pagetree.dev</a> with any question about a finding.</p>
+  </details>
+</section>
+</main>
+
+<footer class="site-foot">
+  <div>Pagetree · ALGD LTD (Company No. NI744090), 121 Glencam Road, Omagh, Tyrone, BT79 7HB, United Kingdom</div>
+  <nav aria-label="Footer">
+    <a href="/">Checker</a>
+    <a href="/docs/">Docs</a>
+    <a href="/reproduce/">Reproduce</a>
+    <a href="/terms/">Terms</a>
+    <a href="/privacy/">Privacy</a>
+    <a href="/refunds/">Refunds</a>
+    <a href="mailto:support@pagetree.dev">support@pagetree.dev</a>
+  </nav>
+</footer>
+</div>
+</body>
+</html>

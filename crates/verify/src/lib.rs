@@ -446,6 +446,56 @@ mod tests {
         doc
     }
 
+    /// A W-9 made with LiveCycle nests its fields under groups that have no /FT, each field merged
+    /// with its widget. Those fields still need a name.
+    #[test]
+    fn unnamed_fields_nested_in_groups_are_reported() {
+        let mut doc = minimal_ua1_doc();
+        let text = |s: &str| Object::String(s.as_bytes().to_vec());
+        let mut group = Dict::new();
+        group.set("T", text("Page1"));
+        group.set(
+            "Kids",
+            Object::Array(vec![Object::Ref(11), Object::Ref(12)]),
+        );
+        doc.objects.insert(10, Object::Dict(group));
+        for (num, name, tu) in [(11, "f1", None), (12, "f2", Some("Your name"))] {
+            let mut f = Dict::new();
+            f.set("Type", Object::name("Annot"));
+            f.set("Subtype", Object::name("Widget"));
+            f.set("FT", Object::name("Tx"));
+            f.set("T", text(name));
+            f.set("Parent", Object::Ref(10));
+            f.set(
+                "Rect",
+                Object::Array([10, 10, 90, 30].map(Object::Int).to_vec()),
+            );
+            if let Some(tu) = tu {
+                f.set("TU", text(tu));
+            }
+            doc.objects.insert(num, Object::Dict(f));
+        }
+        if let Some(Object::Dict(page)) = doc.objects.get_mut(&4) {
+            page.set(
+                "Annots",
+                Object::Array(vec![Object::Ref(11), Object::Ref(12)]),
+            );
+        }
+        let mut form = Dict::new();
+        form.set("Fields", Object::Array(vec![Object::Ref(10)]));
+        if let Some(Object::Dict(cat)) = doc.objects.get_mut(&1) {
+            cat.set("AcroForm", Object::Dict(form));
+        }
+        let report = validate(&doc, Profile::Ua1);
+        let unnamed: Vec<_> = report
+            .findings
+            .iter()
+            .filter(|f| f.rule.0 == "ua-form-tu")
+            .map(|f| f.object)
+            .collect();
+        assert_eq!(unnamed, vec![Some(11)]);
+    }
+
     fn has_rule(report: &ValidationReport, rule: &str) -> bool {
         report
             .findings
