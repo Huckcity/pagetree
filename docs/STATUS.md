@@ -1,12 +1,12 @@
 # Status
 
-Updated: 2026-12-24. Resume point: **v0.1.1 released and live at https://pagetree.dev and
+Updated: 2026-12-26. Resume point: **v0.1.1 released and live at https://pagetree.dev and
 https://api.pagetree.dev (GitHub: https://github.com/Huckcity/pagetree).**
 
 ## Live deployment & IDs (no secrets)
 
 - **Repository**: https://github.com/Huckcity/pagetree (public, AGPL-3.0-only + commercial licence, tags `v0.1.0` and `v0.1.1`).
-- **Release v0.1.1** (2026-12-03, commit `6d387d5`): https://github.com/Huckcity/pagetree/releases/tag/v0.1.1 with Linux x86_64/aarch64, macOS arm64/x86_64 and Windows binaries plus `SHA256SUMS`; the Linux binary was downloaded, checksum-verified and run. The site is live from `dabf7e4` (the v0.1.1 release plus hardening items 7–8). API Fly release v6 at `543c5ff` (24 December: `/healthz` reports `0.1.1`, `mode: live` and `revocations_loaded`; the revocation list loads before the server starts listening) and Worker version `995ba1bf-9bdf-45a6-8827-e2c82d8a5ead` (WASM checker reports Pagetree 0.1.1). The release binaries are still v0.1.1 and do not have item 8's checker fixes.
+- **Release v0.1.1** (2026-12-03, commit `6d387d5`): https://github.com/Huckcity/pagetree/releases/tag/v0.1.1 with Linux x86_64/aarch64, macOS arm64/x86_64 and Windows binaries plus `SHA256SUMS`; the Linux binary was downloaded, checksum-verified and run. The site is live from `dabf7e4` (the v0.1.1 release plus hardening items 7–8). API Fly release v6 at `543c5ff` (24 December: `/healthz` reports `0.1.1`, `mode: live` and `revocations_loaded`; the revocation list loads before the server starts listening) and Worker version `995ba1bf-9bdf-45a6-8827-e2c82d8a5ead` (WASM checker reports Pagetree 0.1.1). On 26 December both were redeployed from `b986265`: Worker `dba3faa1-f648-40c1-9dcb-fbf84edae122` (rollback `995ba1bf`) and the API (rollback image `deployment-01MAKKGYXR0K17RX52XSKHSH8G`). The release binaries are still v0.1.1 and do not have the checker fixes in items 8 and 9.
 - **Domain**: `pagetree.dev` (Cloudflare Registrar, zone `9c01aba6dcf47f457c008548d15ab6fc`, auto-renew on, WHOIS redaction on).
 - **Cloudflare Worker (`pagetree-site`)**: live at `https://pagetree.dev`, `https://www.pagetree.dev` (301 → apex), and `https://pagetree.algd.store`; KV namespace `pagetree-licences` (`e334d13cfe5f40f3bbbca15a4e428c54`); Email Routing `support@pagetree.dev` and `hello@pagetree.dev` → `adam@algd.store`.
 - **Email Sending**: onboarded 2026-12-03 on `pagetree.dev` (subdomain `a66eee7ef485483a9f8ffe614443899c`, return path `cf-bounce.pagetree.dev`) and on `mail.pagetree.dev` (subdomain `9b76776449ab467d8fdaf1e09d44c947`, return path `cf-bounce.mail.pagetree.dev`); DKIM selector `cf-bounce`, SPF `include:_spf.mx.cloudflare.net`, DMARC `v=DMARC1; p=none; rua=mailto:support@pagetree.dev` on both. MX, SPF and DKIM are published for both (checked 2026-12-03 22:30 UTC). Email preview is off for `pagetree.dev` and on for `mail.pagetree.dev`. Key email is sent from `licence@mail.pagetree.dev`; `licence@pagetree.dev` stays allowed. `licence@pagetree.algd.store` was never onboarded (it could not send) and is not listed. Delivery works: a send at 12:55:58 UTC on 4 December reached the inbox 10 s later. The 3 December deferrals and how to trace a send are in `docs/EMAIL-DELIVERY.md`.
@@ -150,6 +150,11 @@ Defects found after v0.1.0 by the Charter §7 parser soak, by checking the live 
    not test: page 69's MCIDs 544–546 map through the ParentTree to an element whose `/K` does not
    list them, and no element references them, so a screen reader walking the tree skips that
    text. Pagetree keeps reporting it as `ua-mcid-resolve`.
+
+9. **Unnamed form fields missed (`b986265`)**: a field merged with its widget and nested under a group
+   without `/FT` was taken for the group's widget, so `ua-form-tu` never saw it. LiveCycle forms such as the
+   IRS W-9 are built this way. Fixed with a regression test. On 357 PDFs from 11 city websites, Pagetree and
+   veraPDF 1.30.4 now give the same answer on missing tags, missing alt text and unnamed fields.
 
 Licence email (resolved 4 December): Fastmail rejected `pagetree.dev` as blacklisted
 (`451 4.7.1`) while the domain was less than about 24 hours old. Every message was deferred and then
