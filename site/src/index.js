@@ -1,9 +1,9 @@
-// Pagetree Cloudflare Worker: static WebAssembly checker assets plus /buy/*, /claim, /lost, /api/stripe, /api/health, and /api/licence/revoked.
-import { claim, counters, lost, webhook, revokedList } from './sales.js';
-import { claimPage, failPage, lostPage } from './pages.js';
+// Pagetree Cloudflare Worker: static WebAssembly checker assets plus /buy/*, /claim, /audit-order, /lost, /api/stripe, /api/health, and /api/licence/revoked.
+import { auditOrder, claim, counters, lost, webhook, revokedList } from './sales.js';
+import { claimPage, failPage, lostPage, orderFailPage, orderPage } from './pages.js';
 import { SESSION_RE, secret } from './stripe.js';
 
-const BUY_ROUTES = new Set(['/buy/pro', '/buy/team', '/buy/site', '/buy/api']);
+const BUY_ROUTES = new Set(['/buy/pro', '/buy/team', '/buy/site', '/buy/api', '/buy/audit']);
 const plain = (s, status = 200) =>
   new Response(s, { status, headers: { 'content-type': 'text/plain; charset=utf-8' } });
 
@@ -48,6 +48,22 @@ export default {
         return failPage(
           e.status || 500,
           e.status ? e.message : 'Something went wrong while reading your checkout session. Refresh or recover your key by email.',
+          url.pathname + url.search,
+        );
+      }
+    }
+
+    if (path === '/audit-order') {
+      const sid = url.searchParams.get('session_id') || '';
+      if (!SESSION_RE.test(sid)) {
+        return orderFailPage(400, 'This link is missing its checkout reference. Use the link you were sent to after paying.');
+      }
+      try {
+        return orderPage(await auditOrder(sid, env, fetchFn));
+      } catch (e) {
+        return orderFailPage(
+          e.status || 500,
+          e.status ? e.message : 'Something went wrong while reading your order. Refresh in a minute.',
           url.pathname + url.search,
         );
       }

@@ -649,3 +649,81 @@ test('Worker redirects /buy/*, /pricing, www host, and reports /api/health', asy
   assert.equal(health.signing_key, true);
   assert.equal(health.live, false);
 });
+
+test('a paid audit order is recorded and emailed once, and never becomes a licence', async () => {
+  const { pub, priv } = await generateKeyPair();
+  const kv = makeKV();
+  const emails = [];
+  const env = { ...makeEnv({ priv, pub, kv, emails }), AUDIT_LINK: 'plink_audit_1' };
+  const session = {
+    id: 'cs_test_auditOrder123456',
+    created: 1798300000,
+    mode: 'payment',
+    status: 'complete',
+    payment_status: 'paid',
+    payment_link: 'plink_audit_1',
+    payment_intent: 'pi_audit_1',
+    customer_details: { email: 'clerk@city.example.gov' },
+    custom_fields: [
+      { key: 'website', type: 'text', text: { value: 'https://city.example.gov' } },
+      { key: 'organization', type: 'text', text: { value: 'City of <Example>' } },
+    ],
+  };
+  const fetchFn = async () => Response.json(session);
+  const post = async (event) => {
+    const raw = JSON.stringify(event);
+    return worker.fetch(
+      new Request('https://pagetree.dev/api/stripe', {
+        method: 'POST',
+        headers: { 'stripe-signature': await signForTest(raw, env.STRIPE_WEBHOOK_SECRET) },
+        body: raw,
+      }),
+      env,
+      {},
+      fetchFn,
+    );
+  };
+  const paid = { type: 'checkout.session.completed', livemode: false, data: { object: session } };
+
+  // An unpaid session does nothing.
+  session.payment_status = 'unpaid';
+  assert.equal(await (await post(paid)).text(), 'ignored: not paid');
+  assert.equal(kv.map.size, 0);
+  session.payment_status = 'paid';
+
+  // A failing mail provider still counts the order, and a redelivery sends the emails.
+  const good = env.EMAIL;
+  env.EMAIL = {
+    async send() {
+      throw new Error('provider down');
+    },
+  };
+  assert.equal((await post(paid)).status, 200);
+  env.EMAIL = good;
+  for (let i = 0; i < 2; i++) {
+    assert.equal(await (await post(paid)).text(), `audit order ${session.id}`);
+  }
+  assert.deepEqual(emails.map((m) => m.to), ['support@pagetree.dev', 'clerk@city.example.gov']);
+  assert.equal(emails[0].replyTo, 'clerk@city.example.gov');
+  assert.match(emails[0].text, /https:\/\/city\.example\.gov/);
+
+  const health = await (await worker.fetch(new Request('https://pagetree.dev/api/health'), env)).json();
+  assert.equal(health.audit_orders, 1);
+  assert.equal(health.audit_email_failed, 1);
+  assert.equal(health.licences_issued, 0);
+  assert.ok(![...kv.map.keys()].some((k) => /^(p|b|pi|sub):/.test(k)), 'no licence record');
+
+  const get = (path) => worker.fetch(new Request(`https://pagetree.dev${path}`), env, {}, fetchFn);
+  const claim = await get(`/claim?session_id=${session.id}`);
+  assert.equal(claim.status, 403);
+  assert.doesNotMatch(await claim.text(), /PGT1\./);
+  const order = await get(`/audit-order?session_id=${session.id}`);
+  assert.equal(order.status, 200);
+  assert.match(await order.text(), /City of &lt;Example&gt;/);
+  session.payment_link = 'plink_pro_1';
+  assert.equal((await get(`/audit-order?session_id=${session.id}`)).status, 403);
+  assert.equal((await get('/audit-order')).status, 400);
+
+  const refund = { type: 'charge.refunded', livemode: false, data: { object: { refunded: true, payment_intent: 'pi_audit_1' } } };
+  assert.equal(await (await post(refund)).text(), 'ignored: no licence for that payment');
+});

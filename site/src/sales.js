@@ -5,10 +5,21 @@
 //   pi:<payment_intent>  licence id                        links charge.refunded to the issued licence
 //   revoked              [licence id, …]                   revoked ids published by /api/licence/revoked
 //   sent:<session>       1                                 ensures one key email per checkout session
+//   order:<session>      1                                 a paid audit order, counted once
+//   order_sent:<session> 1                                 ensures one set of audit emails per order
 //   rl:<bucket>          count                             hourly rate-limit counters for /lost
 
 import { importPrivateKey, payloadFor, signLicence, emailHash, PRODUCT } from './licence.js';
-import { secret, getSession, unpaidReason, buyerEmail, verifyStripeSignature, kindOf } from './stripe.js';
+import {
+  secret,
+  getSession,
+  unpaidReason,
+  incompleteReason,
+  isAuditOrder,
+  buyerEmail,
+  verifyStripeSignature,
+  kindOf,
+} from './stripe.js';
 
 // Key email is sent from a subdomain, never the root: it isolates the sending reputation from the
 // apex (which also carries Email Routing) and leaves the apex MX untouched.
@@ -43,6 +54,8 @@ export async function counters(env) {
     licences_issued: await read('stats:licences_issued'),
     email_accepted: await read('stats:email_accepted'),
     email_failed: await read('stats:email_failed'),
+    audit_orders: await read('stats:audit_orders'),
+    audit_email_failed: await read('stats:audit_email_failed'),
   };
 }
 
@@ -66,6 +79,82 @@ export async function claim(sessionId, env, fetchFn = fetch) {
   const email = buyerEmail(s);
   const payload = await payloadFor({ source: s.id, email, iat: s.created, kind: kindOf(s, env) });
   return { key: await keyFor(payload, env), payload, email };
+}
+
+const field = (s, key) => String((s.custom_fields || []).find((f) => f.key === key)?.text?.value || '').trim();
+
+const orderOf = (s) => ({
+  session: s.id,
+  email: buyerEmail(s),
+  organization: field(s, 'organization'),
+  website: field(s, 'website'),
+});
+
+/** Read a paid website PDF audit order for its confirmation page. */
+export async function auditOrder(sessionId, env, fetchFn = fetch) {
+  const s = await getSession(sessionId, env, fetchFn);
+  if (!isAuditOrder(s, env)) {
+    throw Object.assign(new Error('This checkout is for a different product.'), { status: 403 });
+  }
+  const why = incompleteReason(s);
+  if (why) throw Object.assign(new Error(why), { status: 402 });
+  return orderOf(s);
+}
+
+/** The two emails an audit order sends: the order to us, and a confirmation to the buyer. */
+export function auditEmails(o) {
+  const lines = [`Website: ${o.website}`, `Organization: ${o.organization}`];
+  const mails = [
+    {
+      to: REPLY_TO,
+      replyTo: o.email || REPLY_TO,
+      subject: 'Paid order: website PDF audit',
+      text: [...lines, `Buyer: ${o.email}`, `Checkout: ${o.session}`, '', 'Reply to this email to write to the buyer.'].join('\n'),
+    },
+  ];
+  if (o.email) {
+    mails.push({
+      to: o.email,
+      replyTo: REPLY_TO,
+      subject: 'Your website PDF audit order',
+      text: [
+        'Thank you for ordering a website PDF audit from Pagetree.',
+        '',
+        ...lines,
+        '',
+        'We will write to you within two business days to confirm the scope and give you a delivery date.',
+        '',
+        'If your website blocks automated readers, please ask whoever runs it to allow the name PagetreeAudit.',
+        '',
+        'If anything above is wrong, reply to this email.',
+        '',
+        'Pagetree, ALGD LTD',
+      ].join('\n'),
+    });
+  }
+  return mails;
+}
+
+/** Count a paid audit order once and send its emails once. No licence is issued. */
+async function recordAudit(env, o) {
+  if (env.LICENCES && !(await env.LICENCES.get(`order:${o.session}`))) {
+    await env.LICENCES.put(`order:${o.session}`, '1');
+    await bump(env, 'stats:audit_orders');
+  }
+  if (!env.EMAIL || (env.LICENCES && (await env.LICENCES.get(`order_sent:${o.session}`)))) return;
+  // As with licence keys, a failed email never fails the webhook. audit_orders on /api/health still
+  // shows the order, and the buyer sees the confirmation page.
+  let failed = 0;
+  for (const m of auditEmails(o)) {
+    try {
+      await env.EMAIL.send({ ...m, from: FROM });
+    } catch (err) {
+      failed++;
+      console.error(`audit order email failed for ${o.session}: ${String(err?.message || err).slice(0, 200)}`);
+    }
+  }
+  if (failed) await bump(env, 'stats:audit_email_failed');
+  else if (env.LICENCES) await env.LICENCES.put(`order_sent:${o.session}`, '1');
 }
 
 async function remember(env, s, payload) {
@@ -154,6 +243,12 @@ export async function webhook(request, env, origin, fetchFn = fetch) {
   const obj = event.data?.object || {};
 
   if (event.type === 'checkout.session.completed' || event.type === 'checkout.session.async_payment_succeeded') {
+    if (isAuditOrder(obj, env)) {
+      const s = await getSession(obj.id, env, fetchFn);
+      if (!isAuditOrder(s, env) || incompleteReason(s)) return { status: 200, body: 'ignored: not paid' };
+      await recordAudit(env, orderOf(s));
+      return { status: 200, body: `audit order ${s.id}` };
+    }
     if (!kindOf(obj, env)) return { status: 200, body: 'ignored: other product' };
     if (!['paid', 'no_payment_required'].includes(obj.payment_status)) {
       return { status: 200, body: 'ignored: not paid yet' };
