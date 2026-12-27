@@ -141,3 +141,41 @@ ${FOOT}`,
     message ? 400 : 200,
   );
 }
+
+export function orderPage({ email, organization, website }) {
+  return html(`${HEAD('Audit order received')}
+<section class="hero">
+  <div class="eyebrow">Payment received</div>
+  <h1>Your website PDF audit is ordered.</h1>
+  <p class="lede">We will write to <strong>${esc(email)}</strong> within two business days to confirm the scope and give you a delivery date.</p>
+  <div class="table-wrap">
+    <table class="data">
+      <tbody>
+        <tr><th scope="row">Website</th><td>${esc(website)}</td></tr>
+        <tr><th scope="row">Organization</th><td>${esc(organization)}</td></tr>
+        <tr><th scope="row">Order</th><td>One website, up to 1,000 PDFs, with one repeat check</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>If your website blocks automated readers, ask whoever runs it to allow the name <strong>PagetreeAudit</strong>. If anything here is wrong, email <a href="mailto:support@pagetree.dev">support@pagetree.dev</a>.</p>
+</section>
+${FOOT}`);
+}
+
+export function orderFailPage(status, message, retryUrl) {
+  const retry = [402, 500, 502].includes(status);
+  return html(
+    `${HEAD('Audit order')}
+<section class="hero">
+  <div class="eyebrow">Audit order</div>
+  <h1>We could not show this order.</h1>
+  <p class="lede">${esc(message)} If you have paid, your order is safe: email <a href="mailto:support@pagetree.dev">support@pagetree.dev</a> and we will confirm it.</p>
+  <div class="report-actions">
+    ${retry && retryUrl ? `<a class="btn primary" href="${esc(retryUrl)}">Try again</a>` : ''}
+    <a class="btn secondary" href="/ada-title-ii-pdf-audit/">About the audit</a>
+  </div>
+</section>
+${FOOT}`,
+    status,
+  );
+}

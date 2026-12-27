@@ -64,6 +64,17 @@ export async function getSession(sessionId, env, fetchFn = fetch) {
 /** Return a buyer-readable reason when a Checkout Session cannot issue a key yet, or '' when eligible. */
 export function unpaidReason(s, env) {
   if (!kindOf(s, env)) return 'This checkout session is for a different product.';
+  return incompleteReason(s);
+}
+
+/**
+ * True for a website PDF audit order. Its link lives in AUDIT_LINK, never in PAYMENT_LINKS, so
+ * kindOf() returns '' for it and no path can issue a licence key for an audit.
+ */
+export const isAuditOrder = (s, env) => !!env.AUDIT_LINK && s.payment_link === env.AUDIT_LINK;
+
+/** Return a buyer-readable reason when a Checkout Session has not been paid, or '' when it has. */
+export function incompleteReason(s) {
   const validMode = s.mode === 'payment' || s.mode === 'subscription';
   const paid = ['paid', 'no_payment_required'].includes(s.payment_status);
   if (!validMode || s.status !== 'complete' || !paid) {
