@@ -24,6 +24,13 @@ export default {
       const links = JSON.parse(env.PAYMENT_LINK_URLS || '{}');
       const tier = path.slice(5);
       const to = links[tier];
+      // Without a payment link the audit is still on sale: its page takes orders by email.
+      if (!to && tier === 'audit') {
+        return new Response(null, {
+          status: 302,
+          headers: { location: `${origin}/ada-title-ii-pdf-audit/#price`, 'cache-control': 'no-store' },
+        });
+      }
       if (!to) return plain('Purchasing for this tier is not open yet.', 503);
       const target = new URL(to);
       const ref = url.searchParams.get('ref') || '';

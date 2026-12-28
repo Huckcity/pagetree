@@ -642,6 +642,15 @@ test('Worker redirects /buy/*, /pricing, www host, and reports /api/health', asy
   );
   assert.equal(unconfigured.status, 503);
 
+  const auditByEmail = await worker.fetch(new Request('https://pagetree.dev/buy/audit'), env);
+  assert.equal(auditByEmail.status, 302);
+  assert.equal(auditByEmail.headers.get('location'), 'https://pagetree.dev/ada-title-ii-pdf-audit/#price');
+  const auditByCard = await worker.fetch(new Request('https://pagetree.dev/buy/audit'), {
+    ...env,
+    PAYMENT_LINK_URLS: '{"audit":"https://buy.stripe.com/test_audit"}',
+  });
+  assert.equal(auditByCard.headers.get('location'), 'https://buy.stripe.com/test_audit');
+
   const healthRes = await worker.fetch(new Request('https://pagetree.dev/api/health'), env);
   assert.equal(healthRes.status, 200);
   const health = await healthRes.json();
