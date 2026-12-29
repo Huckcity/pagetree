@@ -1,6 +1,6 @@
 # Status
 
-Updated: 2026-12-28. Resume point: **v0.1.1 released and live at https://pagetree.dev and
+Updated: 2026-12-29. Resume point: **v0.1.1 released and live at https://pagetree.dev and
 https://api.pagetree.dev (GitHub: https://github.com/Huckcity/pagetree).**
 
 ## Live deployment & IDs (no secrets)
@@ -162,6 +162,33 @@ Licence email (resolved 4 December): Fastmail rejected `pagetree.dev` as blackli
 delivered between 00:39 and 04:03 UTC on 4 December. Cloudflare support confirmed this on case
 #02468838. Details and the per-attempt lookup are in `docs/EMAIL-DELIVERY.md`.
 
+## Browser repair (29 December 2026)
+
+`web/repair/` runs `crates/pipeline/src/assist.rs` through the `Repair` class in `crates/wasm`, in a
+Web Worker. It keeps the publisher's tags unless they tag nothing or the user asks for new ones,
+leaves signed, restricted and scanned files alone, and records PDF/UA-1 in the file only when every
+check passes and the user has confirmed the answers. Missing fonts are replaced only by a Liberation
+font of the same widths (`web/fonts/`, fetched on demand); any other missing font is reported.
+
+Measured on 216 PDFs from US city websites, blanks filled with test text, engine built for Node:
+
+| Result | Files |
+|---|---|
+| Left alone (signed 13, scans 9, restricted 6) | 28 |
+| Repaired | 188 |
+| Repaired and passing veraPDF 1.30.4 UA-1 | 111 (0 of the 187 readable originals passed) |
+| Our checker passes, veraPDF fails | 4 |
+| Same pixels at 50 dpi, first 8 pages | 166 (the rest are font replacements) |
+| Same `pdftotext` output | 179 |
+
+Median 0.1 s a file, slowest 9.5 s. The page was run in Chromium and Firefox at 1366 and 390 px; axe
+found no violations. WebKit was not run.
+
+The same work fixed defects in the command line and API: tag elements with marked content had no
+`/Pg`, some ligatures and apostrophes extracted as the wrong text after a rebuild, and labels with
+accents were written in the wrong encoding. The v0.1.1 binaries still have these. The 416-document
+scoreboard has not been rerun since.
+
 ## Next actions (post-v0.1.1 / M2-M4)
 
 1. Replace eager ToUnicode materialisation with lazy ranges. Diagnosed 2026-12-03: the
@@ -182,7 +209,7 @@ delivered between 00:39 and 04:03 UTC on 4 December. Cloudflare support confirme
 4. Hosted Batch is sold as £99/month flat "for up to 10,000 pages a month", but the API does not
    count pages per key. Counting per licence id (in memory, reset monthly) would let support see
    heavy users; nothing is billed per page.
-5. M4 desktop structure editor (Tauri).
+5. Folder repair in the browser for Pro (issue 7).
 
 ## Open merges
 

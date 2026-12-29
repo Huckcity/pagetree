@@ -27,6 +27,7 @@ const HEAD = (title) => `<!doctype html>
   </a>
   <nav class="primary" aria-label="Primary">
     <a href="/#checker">Checker</a>
+    <a href="/repair/">Repair</a>
     <a href="/docs/">Docs</a>
     <a href="/#pricing">Pricing</a>
     <a href="/lost">Lost key</a>

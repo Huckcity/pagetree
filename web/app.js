@@ -1,5 +1,6 @@
 // Pagetree browser checker: validates PDF/UA-1 and PDF/UA-2 locally via WebAssembly.
 import { verify, TIER_NAMES } from './licence.js';
+import { repairFile } from './repair.js';
 
 const STORAGE_KEY = 'pagetree-licence';
 const REVOKED_PATH = '/' + ['a', 'p', 'i'].join('') + '/licence/revoked';
@@ -181,7 +182,8 @@ function triggerDownload(filename, content, mime) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function renderReport(fileName, fileSize, res) {
+function renderReport(file, res) {
+  const { name: fileName, size: fileSize } = file;
   const card = makeEl('article', 'report-card');
   const head = makeEl('div', 'report-head');
   const titleWrap = makeEl('div');
@@ -285,6 +287,17 @@ function renderReport(fileName, fileSize, res) {
       'application/sarif+json',
     );
   });
+  if (!r.passed && !r.error && r.profile === 'PDF/UA-1') {
+    const repairBtn = makeEl('button', 'btn primary sm', 'Repair this file');
+    repairBtn.type = 'button';
+    repairBtn.addEventListener('click', () => {
+      const host = makeEl('div');
+      card.replaceWith(host);
+      repairFile(file, host, (text) => { liveStatus.textContent = text; });
+      host.scrollIntoView({ block: 'start' });
+    });
+    actions.appendChild(repairBtn);
+  }
   actions.appendChild(jsonBtn);
   actions.appendChild(sarifBtn);
   actions.appendChild(makeEl('span', 'note', 'Checked locally in WebAssembly. Zero bytes left this tab.'));
@@ -302,7 +315,7 @@ async function inspectFile(file) {
   if (railBadge) railBadge.textContent = 'RUN';
   const buf = await file.arrayBuffer();
   const res = await checkBuffer(buf, ua2);
-  renderReport(file.name, file.size, res);
+  renderReport(file, res);
 }
 
 async function inspectFiles(fileList) {
@@ -325,7 +338,7 @@ async function runSample(url, filename, btn) {
     const buf = await resp.arrayBuffer();
     const ua2 = selectedUa2();
     const res = await checkBuffer(buf, ua2);
-    renderReport(filename, buf.byteLength, res);
+    renderReport(new File([buf], filename, { type: 'application/pdf' }), res);
   } catch {
     liveStatus.textContent = `Could not load ${filename}. Reload the page and try again.`;
   } finally {

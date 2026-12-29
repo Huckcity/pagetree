@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Make a PDF accessible: free repair in your browser | Pagetree</title>
+<meta name="description" content="Repair a PDF for screen readers in your browser: tags, title, language, picture descriptions, form labels and heading levels. Free, and the file stays on your computer.">
+<link rel="canonical" href="https://pagetree.dev/repair/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<div class="wrap">
+<header class="top">
+  <a class="brand" href="/">
+    <svg viewBox="0 0 64 64" aria-hidden="true">
+      <rect x="6" y="4" width="52" height="56" rx="2" fill="#f5f3ec" stroke="#141b24" stroke-width="3.5"/>
+      <path d="M42 4v14h16" fill="none" stroke="#141b24" stroke-width="3"/>
+      <path d="M20 18v28M20 26h14M20 36h20M20 46h12" fill="none" stroke="#0d5c50" stroke-width="3.5" stroke-linecap="square"/>
+      <rect x="16" y="14" width="8" height="8" fill="#141b24"/>
+      <rect x="34" y="22" width="8" height="8" fill="#0d5c50"/>
+      <rect x="40" y="32" width="8" height="8" fill="#0d5c50"/>
+      <rect x="32" y="42" width="8" height="8" fill="#0d5c50"/>
+    </svg>
+    <span class="brand-name">Pagetree</span>
+    <span class="brand-tag">ISO 14289</span>
+  </a>
+  <nav class="primary" aria-label="Primary">
+    <a href="/#checker">Checker</a>
+    <a href="/repair/" aria-current="page">Repair</a>
+    <a href="/#evidence">Evidence</a>
+    <a href="/docs/">Docs</a>
+    <a href="/reproduce/">Reproduce</a>
+    <a href="/migrate/">Migrate</a>
+    <a href="/ada-title-ii-pdf-audit/">City audits</a>
+    <a href="/#pricing">Pricing</a>
+  </nav>
+</header>
+
+<main id="main">
+<section class="hero">
+  <h1>Make a PDF accessible</h1>
+  <p class="lede">Choose a PDF. Pagetree adds what a screen reader needs, asks you about the parts only a person can judge, and saves a repaired copy. Your original is not changed, and the file never leaves your computer.</p>
+  <div class="repair-bench">
+    <div class="dropzone" id="repair-drop">
+      <h2>Drop a PDF here</h2>
+      <p>One file at a time. Free, with no account.</p>
+      <label class="btn primary" for="repair-file">Choose a PDF</label>
+      <input type="file" id="repair-file" class="visually-hidden" accept="application/pdf,.pdf">
+      <button type="button" class="btn secondary" id="repair-sample">Try a sample</button>
+    </div>
+    <div class="live-status" id="repair-status" role="status" aria-live="polite"></div>
+    <div id="repair-host"></div>
+  </div>
+</section>
+
+<section>
+  <h2>What it repairs</h2>
+  <div class="grid-3">
+    <div class="panel"><h3>On its own</h3><p>Tags for headings, paragraphs, lists, tables, links and form fields when the file has none. The Tab order, link descriptions, missing Arial, Times and Courier fonts, and letters that read as the wrong character.</p></div>
+    <div class="panel"><h3>With your answers</h3><p>The title and language, a description for each picture, a label for each form field, and the level of each heading. Pagetree suggests what it can from the page.</p></div>
+    <div class="panel"><h3>What it leaves</h3><p>Scans need text recognition first. Signed and locked files are not changed. When your file already has tags, Pagetree keeps them and lists the faults it finds in them.</p></div>
+  </div>
+</section>
+
+<section>
+  <h2>How far to trust it</h2>
+  <p>We ran it on 216 PDFs from US city websites on 29 December 2026, filling each blank with test text. It left 28 alone: 13 signed, 9 scans and 6 locked. Of the 188 it repaired, 111 then passed veraPDF 1.30.4’s PDF/UA-1 check. veraPDF could read 187 of the originals, and none of those passed. The other 77 kept faults, mostly in tables and tags made by the software that wrote them, or in fonts we have no match for. Pagetree lists those for you.</p>
+  <p>Those are the rules a machine can check. A machine cannot tell whether a description is right or a page reads in the right order. When Pagetree writes new tags, they matched the publisher’s own about 41% of the time on 376 real documents, so read through the headings and tables before you publish.</p>
+  <p>Have a whole website to sort through? <a href="/ada-title-ii-pdf-audit/">See the website PDF audit</a>. For folders of files, the free <a href="/docs/">command-line tool</a> uses the same engine.</p>
+</section>
+</main>
+
+<footer class="site-foot">
+  <div>Pagetree · ALGD LTD (Company No. NI744090), 121 Glencam Road, Omagh, Tyrone, BT79 7HB, United Kingdom</div>
+  <nav aria-label="Footer">
+    <a href="/">Checker</a>
+    <a href="/repair/">Repair a PDF</a>
+    <a href="/reproduce/">Reproduce</a>
+    <a href="/migrate/">Migrate</a>
+    <a href="/ada-title-ii-pdf-audit/">City audits</a>
+    <a href="/terms/">Terms</a>
+    <a href="/privacy/">Privacy</a>
+    <a href="/refunds/">Refunds</a>
+    <a href="mailto:support@pagetree.dev">support@pagetree.dev</a>
+  </nav>
+</footer>
+</div>
+<script type="module" src="/repair-page.js"></script>
+</body>
+</html>

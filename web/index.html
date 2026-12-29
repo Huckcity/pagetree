@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Pagetree — Local PDF/UA-1 and PDF/UA-2 Checker and Assisted Remediation</title>
-<meta name="description" content="Validate PDF/UA-1 and PDF/UA-2 in your browser with zero uploads, or run local batch checking and assisted remediation on the command line. 100.0% veraPDF 1.30.4 checker agreement.">
+<title>Free PDF accessibility checker and repair in your browser | Pagetree</title>
+<meta name="description" content="Check a PDF for accessibility faults and repair it in your browser: tags, title, language, picture descriptions and form labels. Free, with nothing uploaded. Checked against veraPDF.">
 <link rel="canonical" href="https://pagetree.dev/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Pagetree">
 <meta property="og:url" content="https://pagetree.dev/">
-<meta property="og:title" content="Pagetree — Local PDF/UA-1 and PDF/UA-2 Checker and Assisted Remediation">
-<meta property="og:description" content="Validate PDF/UA-1 and PDF/UA-2 locally in WebAssembly or via the Rust command line. 100.0% veraPDF 1.30.4 checker agreement and 376/376 rebuilt real publisher pass rate.">
+<meta property="og:title" content="Free PDF accessibility checker and repair in your browser">
+<meta property="og:description" content="Check a PDF for accessibility faults and repair it in your browser: tags, title, language, picture descriptions and form labels.">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/style.css">
 </head>
@@ -33,6 +33,7 @@
   </a>
   <nav class="primary" aria-label="Primary">
     <a href="#checker" aria-current="page">Checker</a>
+    <a href="/repair/">Repair</a>
     <a href="#evidence">Evidence</a>
     <a href="/docs/">Docs</a>
     <a href="/reproduce/">Reproduce</a>
@@ -45,8 +46,9 @@
 <main id="main">
 <section class="hero" id="checker">
   <div class="eyebrow">PDF/UA-1 (ISO 14289-1) · PDF/UA-2 (ISO 14289-2)</div>
-  <h1>Check and repair PDF/UA-1 and PDF/UA-2 accessibility locally.</h1>
-  <p class="lede">Pagetree inspects PDF structure trees, metadata, fonts, forms, and reading order against ISO 14289-1 and ISO 14289-2 in your browser tab or on your workstation. Files stay on your machine, and rendered pages keep identical visual pixels.</p>
+  <h1>Check a PDF for accessibility and repair it in your browser</h1>
+  <p class="lede">Choose a PDF to see what stops a screen reader from reading it. Pagetree then adds the tags, title, language, picture descriptions and form labels it needs, asks you about the parts only a person can judge, and saves a repaired copy. Files stay on your computer.</p>
+  <p class="hero-actions"><a class="btn primary" href="/repair/">Repair a PDF</a></p>
 
   <div class="proof-strip">
     <div class="proof-metric">
@@ -55,11 +57,11 @@
     </div>
     <div class="proof-metric">
       <strong>376 / 376</strong>
-      <span>Real publisher PDFs pass veraPDF UA-1 after rebuild with SSIM 1.000000</span>
+      <span>Real publisher PDFs pass veraPDF UA-1 after the command line rebuilds their tags, with the pages looking the same (SSIM 1.000000)</span>
     </div>
     <div class="proof-metric">
       <strong>562 pages/s</strong>
-      <span>10,066 real pages processed in 17.9 s on 8 cores; 386 KB gzipped WASM checker</span>
+      <span>10,066 real pages processed in 17.9 s on 8 cores; 770 KB gzipped WASM checker</span>
     </div>
   </div>
 
@@ -79,7 +81,7 @@
         <li class="rail-node depth-2" data-tag="Artifact">Artifact<span class="node-meta">Margins · Bleed</span></li>
       </ul>
       <div class="rail-footer">
-        Runs the same Rust validator compiled to WebAssembly (386 KB gzipped). Zero uploads leave this tab.
+        Runs the same Rust validator compiled to WebAssembly (770 KB gzipped). Zero uploads leave this tab.
       </div>
     </aside>
 
@@ -111,7 +113,7 @@
           <button type="button" class="btn secondary sm" id="sample-fail">Check failing sample PDF</button>
           <button type="button" class="btn secondary sm" id="sample-pass">Check remediated UA-1 sample</button>
         </div>
-        <span class="note">Samples are real PDFs generated in the benchmark set.</span>
+        <span class="note">Samples come from the benchmark set.</span>
       </div>
 
       <div class="licence-panel" id="licence-panel" hidden></div>
@@ -245,7 +247,7 @@ pagetree batch ./inbox -o ./remediated --rebuild --jobs 8</pre>
       <div class="tier-price">£0</div>
       <div class="tier-cadence">AGPL-3.0-only</div>
       <ul>
-        <li>Browser WebAssembly PDF/UA-1 and PDF/UA-2 checker with zero uploads</li>
+        <li>Check and repair PDFs one at a time in the browser, with nothing uploaded</li>
         <li>Command-line <code>check</code>, <code>fix</code>, and <code>batch-check</code> with JSON and SARIF 2.1.0 output</li>
         <li>Open-source Rust crates under AGPL-3.0-only</li>
       </ul>
@@ -257,7 +259,7 @@ pagetree batch ./inbox -o ./remediated --rebuild --jobs 8</pre>
       <div class="tier-price">£249 <small>one-time</small></div>
       <div class="tier-cadence">1 developer or workstation</div>
       <ul>
-        <li>Commercial desktop and command-line batch remediation licence</li>
+        <li>Commercial licence for repair in the browser and on the command line, including whole folders on the command line</li>
         <li>Free of AGPL source-disclosure obligations for internal remediation work</li>
         <li>Offline Ed25519 licence key covering all version 1.x releases</li>
       </ul>
@@ -269,7 +271,7 @@ pagetree batch ./inbox -o ./remediated --rebuild --jobs 8</pre>
       <div class="tier-price">£890 <small>one-time</small></div>
       <div class="tier-cadence">Up to 10 seats + build runners</div>
       <ul>
-        <li>Commercial desktop and command-line batch licence for up to 10 people</li>
+        <li>Commercial licence for browser and command-line repair for up to 10 people</li>
         <li>Automated build-runner usage across GitHub Actions and local servers</li>
         <li>Priority conformance rule updates across all version 1.x releases</li>
       </ul>
@@ -314,7 +316,7 @@ pagetree batch ./inbox -o ./remediated --rebuild --jobs 8</pre>
 
   <details class="faq-item">
     <summary>Do my PDFs leave my computer when I use the browser checker?</summary>
-    <p>Every browser check runs inside a local WebAssembly module (386 KB gzipped) in your tab. Zero document bytes are transmitted over the network, and this site loads zero third-party fonts or analytics scripts.</p>
+    <p>Every browser check runs inside a local WebAssembly module (770 KB gzipped) in your tab. Zero document bytes are transmitted over the network, and this site loads zero third-party fonts or analytics scripts.</p>
   </details>
 
   <details class="faq-item">
