@@ -3,7 +3,7 @@
 
 mod content;
 mod fonts;
-mod metadata;
+pub mod metadata;
 mod objects;
 mod structure;
 mod ua2;

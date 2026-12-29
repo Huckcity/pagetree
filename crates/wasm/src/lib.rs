@@ -1,10 +1,12 @@
-//! Browser WebAssembly entry point for Pagetree's PDF/UA-1 and PDF/UA-2 checker.
+//! Browser WebAssembly entry point for Pagetree's PDF/UA-1 and PDF/UA-2 checker and its PDF/UA-1
+//! repair.
 //!
 //! Runs the exact same `pagetree-verify::validate_bytes` engine as the native CLI,
 //! returning a JSON report with zero server round-trips.
 
 use pagetree_core::ir::Profile;
 use pagetree_core::report::ValidationReport;
+use pagetree_pipeline::assist::{self, Declare, Edits, Outcome, Prepared};
 use wasm_bindgen::prelude::*;
 
 fn json_escape(s: &str) -> String {
@@ -87,6 +89,169 @@ pub fn check_pdf(bytes: &[u8], ua2: bool) -> String {
 #[wasm_bindgen]
 pub fn version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
+}
+
+fn json_opt(s: Option<&str>) -> String {
+    s.map_or("null".to_string(), |s| format!("\"{}\"", json_escape(s)))
+}
+
+fn json_page(p: Option<u32>) -> String {
+    p.map_or("null".to_string(), |p| (p + 1).to_string())
+}
+
+fn json_list<T>(items: &[T], one: impl Fn(&T) -> String) -> String {
+    format!("[{}]", items.iter().map(one).collect::<Vec<_>>().join(","))
+}
+
+fn format_prepared_json(p: &Prepared) -> String {
+    format!(
+        "{{\"status\":\"ready\",\"kept_tags\":{},\"declared\":{},\"title\":{},\
+         \"title_suggestion\":{},\"language\":{},\"scanned_pages\":{},\"unreadable_pages\":{},\"fonts\":{},\"figures\":{},\
+         \"fields\":{},\"headings\":{},\"before\":{},\"after\":{}}}",
+        p.kept_tags,
+        p.declared,
+        json_opt(p.title.as_deref()),
+        json_opt(p.title_suggestion.as_deref()),
+        json_opt(p.language.as_deref()),
+        json_list(&p.scanned_pages, |n| (n + 1).to_string()),
+        json_list(&p.unreadable_pages, |n| (n + 1).to_string()),
+        json_list(&p.missing_fonts, |f| format!(
+            "{{\"name\":\"{}\",\"substitute\":{},\"embedded\":{}}}",
+            json_escape(&f.name),
+            json_opt(f.substitute),
+            f.embedded
+        )),
+        json_list(&p.figures, |f| format!(
+            "{{\"id\":{},\"page\":{},\"alt\":\"{}\",\"suggested\":{},\"place\":{}}}",
+            f.id,
+            json_page(f.page),
+            json_escape(&f.alt),
+            f.suggested,
+            json_opt(f.place)
+        )),
+        json_list(&p.fields, |f| format!(
+            "{{\"id\":{},\"page\":{},\"name\":\"{}\",\"label\":\"{}\",\"suggested\":{}}}",
+            f.id,
+            json_page(f.page),
+            json_escape(&f.name),
+            json_escape(&f.label),
+            f.suggested
+        )),
+        json_list(&p.headings, |h| format!(
+            "{{\"id\":{},\"page\":{},\"level\":{},\"text\":\"{}\"}}",
+            h.id,
+            json_page(h.page),
+            h.level,
+            json_escape(&h.text)
+        )),
+        format_report_json(&p.before),
+        format_report_json(&p.after),
+    )
+}
+
+/// Hand over a font file named in a summary's `fonts` list, then repair again to embed it.
+#[wasm_bindgen]
+pub fn supply_font(stem: &str, data: Vec<u8>) {
+    pagetree_pdfobj::fonts::subst::supply(stem, data);
+}
+
+/// A PDF with the machine's repairs done, waiting for a person's answers.
+#[wasm_bindgen]
+pub struct Repair {
+    json: String,
+    pdf: Vec<u8>,
+    edits: Edits,
+    report: String,
+}
+
+#[wasm_bindgen]
+impl Repair {
+    /// Repair `bytes`. With `rebuild`, the file's own tags are replaced by new ones.
+    #[wasm_bindgen(constructor)]
+    pub fn new(bytes: &[u8], rebuild: bool) -> Repair {
+        let (json, pdf) = match assist::prepare(bytes, rebuild) {
+            Ok(Outcome::Ready(p)) => (format_prepared_json(&p), p.pdf),
+            Ok(Outcome::Blocked(b)) => (format!("{{\"status\":\"{}\"}}", b.name()), Vec::new()),
+            Err(e) => (
+                format!(
+                    "{{\"status\":\"error\",\"error\":\"{}\"}}",
+                    json_escape(&e.to_string())
+                ),
+                Vec::new(),
+            ),
+        };
+        Repair {
+            json,
+            pdf,
+            edits: Edits::default(),
+            report: String::new(),
+        }
+    }
+
+    /// What was repaired and what needs a person, as JSON.
+    pub fn summary(&self) -> String {
+        self.json.clone()
+    }
+
+    pub fn clear_edits(&mut self) {
+        self.edits = Edits::default();
+    }
+
+    pub fn set_title(&mut self, title: &str) {
+        self.edits.title = Some(title.to_string());
+    }
+
+    pub fn set_language(&mut self, tag: &str) {
+        self.edits.language = Some(tag.to_string());
+    }
+
+    pub fn set_alt(&mut self, id: u32, text: &str) {
+        self.edits.alt.push((id, text.to_string()));
+    }
+
+    pub fn set_label(&mut self, id: u32, text: &str) {
+        self.edits.labels.push((id, text.to_string()));
+    }
+
+    pub fn set_heading(&mut self, id: u32, level: u8) {
+        self.edits.headings.push((id, level));
+    }
+
+    /// Declare PDF/UA in the file if every machine check passes (`true`), or never (`false`).
+    /// Without a call the file keeps the declaration it came with.
+    pub fn set_declare(&mut self, if_passing: bool) {
+        self.edits.declare = if if_passing {
+            Declare::IfPassing
+        } else {
+            Declare::Never
+        };
+    }
+
+    /// The finished file. Empty when the PDF could not be repaired.
+    pub fn save(&mut self) -> Vec<u8> {
+        if self.pdf.is_empty() {
+            return Vec::new();
+        }
+        match assist::apply(&self.pdf, &self.edits) {
+            Ok(a) => {
+                self.report = format!(
+                    "{{\"declared\":{},\"report\":{}}}",
+                    a.declared,
+                    format_report_json(&a.report)
+                );
+                a.pdf
+            }
+            Err(e) => {
+                self.report = format!("{{\"error\":\"{}\"}}", json_escape(&e.to_string()));
+                Vec::new()
+            }
+        }
+    }
+
+    /// The check of the file the last `save` returned, as JSON.
+    pub fn saved_report(&self) -> String {
+        self.report.clone()
+    }
 }
 
 #[cfg(test)]

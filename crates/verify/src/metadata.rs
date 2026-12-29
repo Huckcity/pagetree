@@ -83,7 +83,7 @@ fn parse_start_tag(inner: &str) -> Option<XmlTag> {
 
 /// A deliberately small XML well-formedness check. XMP is regular enough that this catches the
 /// malformed packets a browser or producer emits without pulling in a parser dependency.
-pub(crate) fn xml_well_formed(s: &str) -> bool {
+pub fn xml_well_formed(s: &str) -> bool {
     let b = s.as_bytes();
     let mut i = 0usize;
     let mut stack: Vec<Vec<u8>> = Vec::new();
@@ -212,6 +212,13 @@ pub(crate) fn namespaces(s: &str) -> BTreeMap<String, String> {
         i = j.max(i + 1);
     }
     map
+}
+
+/// The document title in an XMP packet, with XML entities decoded.
+pub fn dc_title(xmp: &str) -> Option<String> {
+    let t = element_text(xmp, "dc", "title").or_else(|| attribute_value(xmp, "dc", "title"))?;
+    let t = pagetree_pdfobj::text::xml_text_content(&format!("<t>{t}</t>")).unwrap_or(t);
+    Some(t.trim().to_string()).filter(|t| !t.is_empty())
 }
 
 /// Every prefixed element and attribute occurrence in the packet.

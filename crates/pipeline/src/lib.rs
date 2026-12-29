@@ -1,5 +1,7 @@
 //! The only crate that wires engines together. Surfaces (CLI, WASM, API) call this.
 
+pub mod assist;
+
 use pagetree_core::Error;
 use pagetree_core::api::DocumentReader;
 use pagetree_core::ir::{
@@ -514,7 +516,10 @@ pub fn fix(pdf: &[u8], opts: &Options) -> Result<FixOutput, Error> {
         .is_none()
     {
         let mut info = Dict::new();
-        info.set("Title", Object::String(title.as_bytes().to_vec()));
+        info.set(
+            "Title",
+            Object::String(pagetree_pdfobj::xmp::encode_text(&title)),
+        );
         let n = doc.add(Object::Dict(info));
         doc.trailer.set("Info", Object::Ref(n));
     }
@@ -621,7 +626,7 @@ mod tests {
     use super::*;
     use pagetree_pdfobj::object::Stream;
 
-    fn minimal_pdf_with_image(content: &[u8]) -> Vec<u8> {
+    pub(crate) fn minimal_pdf_with_image(content: &[u8]) -> Vec<u8> {
         let mut doc = Document {
             version: "1.7".to_string(),
             ..Default::default()
@@ -700,6 +705,11 @@ mod tests {
         assert_eq!(out.stats.figures, 1);
         assert_eq!(out.stats.alt_texts, 1);
         let parsed = PdfDoc::load(&out.pdf).expect("reparse");
+        for d in parsed.doc.objects.values().filter_map(|o| o.as_dict()) {
+            if matches!(d.get("K"), Some(Object::Int(_))) {
+                assert!(d.has("Pg"), "an MCID kid needs the page it is on: {d:?}");
+            }
+        }
         let tree = parsed.structure().unwrap().expect("structure tree");
         let mut found_alt = None;
         fn walk(n: &StructNode, out: &mut Option<String>) {

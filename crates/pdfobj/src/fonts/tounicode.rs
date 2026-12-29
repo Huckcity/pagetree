@@ -6,13 +6,21 @@
 
 use super::FontCtx;
 use super::cmap::{self, CMap};
-use super::encoding::{glyph_unicode, simple_encoding};
+use super::encoding::{glyph_text, simple_encoding};
 use crate::filters;
 use crate::object::{ObjNum, Object, Stream};
 use std::collections::BTreeMap;
 
 fn usable(t: &str) -> bool {
     !t.is_empty() && !t.chars().any(|c| matches!(c as u32, 0 | 0xFEFF | 0xFFFE))
+}
+
+pub(crate) fn is_control(u: u32) -> bool {
+    u < 0x20 || (0x7F..0xA0).contains(&u)
+}
+
+fn readable(t: &str) -> bool {
+    usable(t) && !t.chars().any(|c| is_control(c as u32))
 }
 
 pub(crate) fn complete(ctx: &mut FontCtx<'_>) {
@@ -98,18 +106,21 @@ pub(crate) fn complete(ctx: &mut FontCtx<'_>) {
             codes.sort_unstable();
             codes.dedup();
             for c in codes {
-                let t = existing
-                    .as_ref()
-                    .and_then(|e| e.bf.get(&(c as u32)).cloned())
-                    .filter(|t| usable(t))
-                    .or_else(|| hints.get(&(c as u32)).cloned().filter(|t| usable(t)))
-                    .or_else(|| {
-                        enc.get(c)
-                            .and_then(glyph_unicode)
-                            .and_then(char::from_u32)
-                            .map(|ch| ch.to_string())
-                            .filter(|t| usable(t))
-                    });
+                // The file's own mapping, then the encoding, then the font program: the first
+                // that reads as text, else the first that is legal.
+                let sources = [
+                    existing
+                        .as_ref()
+                        .and_then(|e| e.bf.get(&(c as u32)).cloned()),
+                    enc.get(c).and_then(glyph_text),
+                    hints.get(&(c as u32)).cloned(),
+                ];
+                let t = sources
+                    .iter()
+                    .flatten()
+                    .find(|t| readable(t))
+                    .or_else(|| sources.iter().flatten().find(|t| usable(t)))
+                    .cloned();
                 let t = match t {
                     Some(t) => t,
                     None => {

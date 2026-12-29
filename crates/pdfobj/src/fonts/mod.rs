@@ -77,6 +77,30 @@ impl<'a> FontCtx<'a> {
     }
 }
 
+/// What happened to a font whose program isn't in the file.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct MissingFont {
+    /// Name in the PDF, without a subset prefix.
+    pub name: String,
+    /// Font file with the same widths, if one exists.
+    pub substitute: Option<&'static str>,
+    pub embedded: bool,
+}
+
+thread_local! {
+    static MATCHING: std::cell::RefCell<Option<BTreeSet<MissingFont>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run `f` so that a missing font is only replaced by a supplied one with the same widths
+/// ([`subst::supply`]) and is otherwise left alone, and report every missing font met.
+pub fn matching_only<T>(f: impl FnOnce() -> T) -> (T, Vec<MissingFont>) {
+    MATCHING.with(|m| *m.borrow_mut() = Some(BTreeSet::new()));
+    let out = f();
+    let met = MATCHING.with(|m| m.borrow_mut().take()).unwrap_or_default();
+    (out, met.into_iter().collect())
+}
+
 /// Repair all font issues required by ISO 14289-1 (PDF/UA-1 clause 7.21):
 ///
 /// - Walks page contents, Form XObjects, tiling patterns, Type 3 CharProcs, and
@@ -618,7 +642,31 @@ fn pick_family(name: &str, flags: i64) -> (Family, bool, bool) {
     (fam, bold, italic)
 }
 
-fn substitute(ctx: &FontCtx<'_>, name: &str, flags: i64) -> FontProgram {
+/// The program to embed for a missing font, or `None` to leave it missing.
+fn substitute(ctx: &FontCtx<'_>, name: &str, fd: Option<&Dict>) -> Option<FontProgram> {
+    let matching = MATCHING.with(|m| m.borrow().is_some());
+    if !matching {
+        return Some(substitute_any(ctx, name, flags_of(fd)));
+    }
+    let stem = std14_name(name)
+        .map(|s| refine_std14_style(s, fd))
+        .and_then(subst::width_match);
+    let found = stem
+        .and_then(subst::supplied)
+        .filter(|p| p.tt().is_some_and(|t| t.has_glyf()));
+    MATCHING.with(|m| {
+        if let Some(met) = m.borrow_mut().as_mut() {
+            met.insert(MissingFont {
+                name: encoding::strip_subset(name).to_string(),
+                substitute: stem,
+                embedded: found.is_some(),
+            });
+        }
+    });
+    found
+}
+
+fn substitute_any(ctx: &FontCtx<'_>, name: &str, flags: i64) -> FontProgram {
     if let Some(p) = subst::find_named(name, &ctx.font_dirs, ctx.system_fonts)
         && p.tt().is_some_and(|t| t.has_glyf())
     {
@@ -644,6 +692,13 @@ fn substitute(ctx: &FontCtx<'_>, name: &str, flags: i64) -> FontProgram {
         None => pick_family(name, flags),
     };
     subst::find_family(name, fam, bold, italic, &ctx.font_dirs, ctx.system_fonts)
+}
+
+/// The better reading of a glyph that two code points share. Some fonts map their quotes and
+/// dashes from the Windows-1252 control range as well, where they mean nothing.
+fn plainer(a: u32, b: u32) -> u32 {
+    let key = |u: u32| (tounicode::is_control(u), u);
+    if key(a) <= key(b) { a } else { b }
 }
 
 fn unicode_cmap(tt: &TtFont) -> Option<HashMap<u32, u16>> {
@@ -804,7 +859,11 @@ fn fix_simple(ctx: &mut FontCtx<'_>, n: ObjNum, d: Dict, used: &BTreeSet<Vec<u8>
     // Not embedded: prefer URW Base-35 CFF when the descriptor lacks /FontFamily and the
     // BaseFont is a Standard-14 alias (matching poppler's Base-14 substitution for ~1.0 SSIM).
     let has_font_family = fd.as_ref().is_some_and(|f| f.get("FontFamily").is_some());
-    if !has_font_family && let Some(std_raw) = std14_name(&name) {
+    let matching = MATCHING.with(|m| m.borrow().is_some());
+    if !matching
+        && !has_font_family
+        && let Some(std_raw) = std14_name(&name)
+    {
         let std = refine_std14_style(std_raw, fd.as_ref());
         if let Some((cff_data, origin)) = subst::find_urw_base14_cff(std) {
             embed_cff_simple(ctx, n, &d, fd.as_ref(), &cff_data, &codes, &name, std);
@@ -816,8 +875,9 @@ fn fix_simple(ctx: &mut FontCtx<'_>, n: ObjNum, d: Dict, used: &BTreeSet<Vec<u8>
         }
     }
     // Otherwise substitute with metric-compatible system or bundled TrueType font.
-    let flags = flags_of(fd.as_ref());
-    let prog = substitute(ctx, &name, flags);
+    let Some(prog) = substitute(ctx, &name, fd.as_ref()) else {
+        return;
+    };
     let data = prog.data.clone();
     rebuild_truetype(ctx, n, &d, fd.as_ref(), &data, &codes, &name, true);
     ctx.fix("embedded missing font (substitute)");
@@ -1118,12 +1178,7 @@ fn rebuild_truetype(
         let text: Option<String> = tounicode
             .as_ref()
             .and_then(|t| t.bf.get(&(c as u32)).cloned())
-            .or_else(|| {
-                enc.get(c)
-                    .and_then(glyph_unicode)
-                    .and_then(char::from_u32)
-                    .map(|ch| ch.to_string())
-            });
+            .or_else(|| enc.get(c).and_then(encoding::glyph_text));
         let gid = if substituted {
             let u = text
                 .as_ref()
@@ -1597,7 +1652,9 @@ fn fix_type0(ctx: &mut FontCtx<'_>, n: ObjNum, d: Dict, used: &BTreeSet<Vec<u8>>
             if let Some(ucm) = unicode_cmap(&tt) {
                 let mut rev: HashMap<u16, u32> = HashMap::new();
                 for (&u, &g) in &ucm {
-                    rev.entry(g).and_modify(|x| *x = (*x).min(u)).or_insert(u);
+                    rev.entry(g)
+                        .and_modify(|x| *x = plainer(*x, u))
+                        .or_insert(u);
                 }
                 for s in used {
                     for (code, nb) in cmap.codes(s) {
@@ -1751,8 +1808,9 @@ fn embed_cid_substitute(
         .and_then(|o| o.as_dict())
         .cloned()
         .unwrap_or_default();
-    let flags = flags_of(Some(&fd));
-    let prog = substitute(ctx, name, flags);
+    let Some(prog) = substitute(ctx, name, Some(&fd)) else {
+        return;
+    };
     let Some(tt) = prog.tt() else { return };
     let ucm = unicode_cmap(&tt).unwrap_or_default();
     let mut missing = 0;

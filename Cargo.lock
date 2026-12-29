@@ -725,6 +725,7 @@ version = "0.1.1"
 dependencies = [
  "pagetree-core",
  "pagetree-pdfobj",
+ "pagetree-pipeline",
  "pagetree-verify",
  "wasm-bindgen",
 ]

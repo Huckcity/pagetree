@@ -1,11 +1,53 @@
 //! Finding a font program for a font that is not embedded.
 
 use super::truetype::{TtFont, u16_at};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
+#[cfg(not(target_arch = "wasm32"))]
 static BUNDLED_SANS: &[u8] = include_bytes!("../../fonts/LiberationSans-Regular.ttf");
+/// The browser build only uses fonts the page supplies ([`supply`]).
+#[cfg(target_arch = "wasm32")]
+static BUNDLED_SANS: &[u8] = &[];
+
+static SUPPLIED: Mutex<BTreeMap<String, Arc<Vec<u8>>>> = Mutex::new(BTreeMap::new());
+
+/// Hand over a font file by its file stem, such as `LiberationSerif-Bold`.
+pub fn supply(stem: &str, data: Vec<u8>) {
+    SUPPLIED
+        .lock()
+        .unwrap()
+        .insert(stem.to_string(), Arc::new(data));
+}
+
+/// The Liberation font drawn to the same widths as a Standard-14 font, or as the Arial, Times New
+/// Roman or Courier New that shares its name in [`super::encoding::std14_name`].
+pub fn width_match(std_name: &str) -> Option<&'static str> {
+    Some(match std_name {
+        "Helvetica" => "LiberationSans-Regular",
+        "Helvetica-Bold" => "LiberationSans-Bold",
+        "Helvetica-Oblique" => "LiberationSans-Italic",
+        "Helvetica-BoldOblique" => "LiberationSans-BoldItalic",
+        "Times-Roman" => "LiberationSerif-Regular",
+        "Times-Bold" => "LiberationSerif-Bold",
+        "Times-Italic" => "LiberationSerif-Italic",
+        "Times-BoldItalic" => "LiberationSerif-BoldItalic",
+        "Courier" => "LiberationMono-Regular",
+        "Courier-Bold" => "LiberationMono-Bold",
+        "Courier-Oblique" => "LiberationMono-Italic",
+        "Courier-BoldOblique" => "LiberationMono-BoldItalic",
+        _ => return None,
+    })
+}
+
+pub fn supplied(stem: &str) -> Option<FontProgram> {
+    let data = SUPPLIED.lock().unwrap().get(stem)?.clone();
+    Some(FontProgram {
+        data,
+        origin: stem.to_string(),
+    })
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Family {

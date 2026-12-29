@@ -277,12 +277,7 @@ fn glyph_to_string(glyph: &str) -> Option<String> {
     if glyph.is_empty() || glyph == ".notdef" {
         return None;
     }
-    if let Some(u) = encoding::glyph_unicode(glyph)
-        && let Some(ch) = char::from_u32(u)
-    {
-        return Some(ch.to_string());
-    }
-    None
+    encoding::glyph_text(glyph)
 }
 
 fn parse_differences(doc: &Document, enc_dict: &Dict) -> HashMap<u8, String> {

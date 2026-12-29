@@ -310,7 +310,10 @@ pub fn repair_document_forms(doc: &mut Document, page_runs: &[Vec<TextRun>]) -> 
             .unwrap_or(&[]);
         let label = infer_label(rect, &name, runs);
         if let Some(d) = doc.get_mut(obj_num).and_then(|o| o.as_dict_mut()) {
-            d.set("TU", Object::String(label.as_bytes().to_vec()));
+            d.set(
+                "TU",
+                Object::String(pagetree_pdfobj::xmp::encode_text(&label)),
+            );
             changes.push(Change::FormLabel { object: obj_num });
         }
     }

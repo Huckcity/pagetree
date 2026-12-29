@@ -78,6 +78,11 @@ fn name_entry(doc: &Document, d: &Dict, key: &str) -> Option<String> {
     d.get(key).and_then(|o| name_of(doc, o))
 }
 
+/// The font's own name for a message, or a plain statement that it has none.
+fn font_label(doc: &Document, d: &Dict) -> String {
+    name_entry(doc, d, "BaseFont").unwrap_or_else(|| "with no name".into())
+}
+
 fn bool_flag(doc: &Document, fd: &Dict, flag: i64) -> bool {
     fd.get("Flags")
         .and_then(|o| int_of(doc, o))
@@ -959,8 +964,8 @@ fn check_type0_rules(
                     "ISO 14289-1 7.21.7"
                 },
                 format!(
-                    "composite font {:?} has character code 0x{code:X} with no Unicode mapping",
-                    name_entry(doc, d, "BaseFont")
+                    "composite font {} has character code 0x{code:X} with no Unicode mapping",
+                    font_label(doc, d)
                 ),
                 false,
                 None,
@@ -1009,8 +1014,8 @@ fn check_type0_rules(
                 "ISO 14289-1 7.21.7"
             },
             format!(
-                "composite font {:?} has no /ToUnicode CMap",
-                name_entry(doc, d, "BaseFont")
+                "composite font {} has no /ToUnicode CMap",
+                font_label(doc, d)
             ),
             false,
             None,
@@ -1325,8 +1330,8 @@ pub(crate) fn check(
                 "ua-font-embed",
                 "ISO 14289-1 7.21.4",
                 format!(
-                    "font {:?} used for rendering is not embedded",
-                    name_entry(doc, d, "BaseFont")
+                    "font {} used for rendering is not embedded",
+                    font_label(doc, d)
                 ),
                 false,
                 None,
@@ -1416,8 +1421,8 @@ pub(crate) fn check_ua2(
                 "ua-font-embed",
                 "ISO 14289-2 8.4.5.5.1",
                 format!(
-                    "font {:?} used for rendering is not embedded",
-                    name_entry(doc, d, "BaseFont")
+                    "font {} used for rendering is not embedded",
+                    font_label(doc, d)
                 ),
                 false,
                 None,

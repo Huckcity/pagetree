@@ -799,6 +799,16 @@ impl TreeWriter<'_> {
         d.set("Type", Object::Name(b"StructElem".to_vec()));
         d.set("S", Object::Name(role_name(&node.role)));
         d.set("P", Object::Ref(parent));
+        // An integer kid is an MCID on the page this names (ISO 32000-1 14.7.4.2). Without it a
+        // reader can't find the element's text, and `/Pg` isn't inherited from the parent.
+        if let Some(&pg) = self.page_objs.get(page as usize)
+            && node
+                .children
+                .iter()
+                .any(|c| matches!(c, StructChild::Mcid(_)))
+        {
+            d.set("Pg", Object::Ref(pg));
+        }
         if let Some(alt) = &node.alt {
             d.set("Alt", Object::String(crate::xmp::encode_text(alt)));
         }
@@ -1146,7 +1156,7 @@ fn repair_acroform_field(doc: &mut Document, field_num: ObjNum, visited: &mut Ha
         if inherited_field_string(doc, field_num, "TU").is_none() {
             let tu = derive_widget_tu(doc, field_num);
             if let Some(d) = doc.get_mut(field_num).and_then(|o| o.as_dict_mut()) {
-                d.set("TU", Object::String(tu.into_bytes()));
+                d.set("TU", Object::String(crate::xmp::encode_text(&tu)));
             }
         }
         return;
@@ -1206,7 +1216,7 @@ pub fn repair_annotations_and_forms(doc: &mut Document) {
                     if non_empty_string_entry(doc, &ad, "Contents").is_none() {
                         let desc = derive_link_contents(doc, &ad);
                         if let Some(d) = doc.get_mut(annot).and_then(|o| o.as_dict_mut()) {
-                            d.set("Contents", Object::String(desc.into_bytes()));
+                            d.set("Contents", Object::String(crate::xmp::encode_text(&desc)));
                         }
                     }
                 }
@@ -1214,7 +1224,7 @@ pub fn repair_annotations_and_forms(doc: &mut Document) {
                     if inherited_field_string(doc, annot, "TU").is_none() {
                         let tu = derive_widget_tu(doc, annot);
                         if let Some(d) = doc.get_mut(annot).and_then(|o| o.as_dict_mut()) {
-                            d.set("TU", Object::String(tu.into_bytes()));
+                            d.set("TU", Object::String(crate::xmp::encode_text(&tu)));
                         }
                     }
                 }
@@ -1223,7 +1233,7 @@ pub fn repair_annotations_and_forms(doc: &mut Document) {
                     if non_empty_string_entry(doc, &ad, "Contents").is_none() {
                         let desc = derive_annot_contents(doc, &ad);
                         if let Some(d) = doc.get_mut(annot).and_then(|o| o.as_dict_mut()) {
-                            d.set("Contents", Object::String(desc.into_bytes()));
+                            d.set("Contents", Object::String(crate::xmp::encode_text(&desc)));
                         }
                     }
                 }
@@ -1353,7 +1363,7 @@ fn repair_filespec_in_obj(obj: &mut Object, depth: usize) {
                 }
                 if uf_val.is_none() {
                     let fallback = f_val.unwrap_or_else(|| "attachment".to_string());
-                    d.set("UF", Object::String(fallback.into_bytes()));
+                    d.set("UF", Object::String(crate::xmp::encode_text(&fallback)));
                 }
             }
             for (_, v) in d.0.iter_mut() {

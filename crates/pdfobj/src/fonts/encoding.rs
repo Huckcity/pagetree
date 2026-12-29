@@ -39,6 +39,22 @@ pub fn glyph_unicode(name: &str) -> Option<u32> {
     None
 }
 
+/// The text a glyph name stands for: `f_f_i` is "ffi", and the Latin ligature characters come back
+/// as their letters, so search and speech see words.
+pub fn glyph_text(name: &str) -> Option<String> {
+    let base = name.split('.').next().unwrap_or(name);
+    let mut out = String::new();
+    for part in base.split('_') {
+        match glyph_unicode(part)? {
+            u @ 0xFB00..=0xFB06 => {
+                out.push_str(["ff", "fi", "fl", "ffi", "ffl", "st", "st"][(u - 0xFB00) as usize]);
+            }
+            u => out.push(char::from_u32(u)?),
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 pub fn is_agl_name(name: &str) -> bool {
     data::AGL.binary_search_by(|(k, _)| k.cmp(&name)).is_ok()
 }
@@ -199,4 +215,18 @@ pub fn mac_roman_code(name: &str) -> Option<u8> {
         .iter()
         .position(|&n| n == name)
         .map(|i| i as u8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ligature_names_spell_their_letters() {
+        assert_eq!(glyph_text("f_f_i").as_deref(), Some("ffi"));
+        assert_eq!(glyph_text("fl").as_deref(), Some("fl"));
+        assert_eq!(glyph_text("quoteright").as_deref(), Some("\u{2019}"));
+        assert_eq!(glyph_text("T_h.liga").as_deref(), Some("Th"));
+        assert_eq!(glyph_text("g12"), None);
+    }
 }

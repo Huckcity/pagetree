@@ -1,4 +1,5 @@
-//! PDF text strings: UTF-16BE/LE with BOM, UTF-8 with BOM, otherwise UTF-8/Latin-1.
+//! PDF text strings: UTF-16BE/LE with BOM, UTF-8 with BOM, otherwise UTF-8 if it is
+//! valid (common, though not standard) and PDFDocEncoding if not.
 
 pub fn decode_text_string(bytes: &[u8]) -> String {
     if bytes.starts_with(&[0xFE, 0xFF]) {
@@ -28,7 +29,10 @@ pub fn decode_text_string(bytes: &[u8]) -> String {
     } else if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
         String::from_utf8_lossy(&bytes[3..]).into_owned()
     } else {
-        String::from_utf8_lossy(bytes).into_owned()
+        match std::str::from_utf8(bytes) {
+            Ok(s) => s.to_string(),
+            Err(_) => crate::xmp::decode_text(bytes),
+        }
     }
 }
 
