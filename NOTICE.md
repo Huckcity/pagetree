@@ -15,6 +15,13 @@ Files taken and extended: `lexer`, `object`, `filters`, `crypt`, `document`, `wr
 `jpx`, `appearance` modules where used. The embedded font tables in `fonts/data.rs` remain
 third-party data under their original terms; see the upstream NOTICE.
 
+## pdf.js (repair page only)
+
+The repair page draws previews of a file's pictures with Mozilla's **pdf.js** (`pdfjs-dist` 6.5.438,
+Apache-2.0, https://github.com/mozilla/pdf.js), unmodified. `site/build.sh` copies it from npm with its
+licence, and with the licences of the JBIG2, OpenJPEG and qcms decoders it carries. It is not part of
+the engine, the command-line tool or the API.
+
 ## Third-party judges (not linked, invoked as subprocesses)
 
 - veraPDF — GPL-3.0+/MPL-2.0, https://verapdf.org

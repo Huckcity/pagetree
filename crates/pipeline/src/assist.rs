@@ -13,6 +13,7 @@ use pagetree_pdfobj::document::{Document, LoadError};
 use pagetree_pdfobj::edit;
 use pagetree_pdfobj::filters;
 use pagetree_pdfobj::fonts::{MissingFont, matching_only};
+use pagetree_pdfobj::marks::{self, Place};
 use pagetree_pdfobj::object::{Dict, Object, Stream};
 use pagetree_pdfobj::text::decode_text_string;
 use pagetree_pdfobj::writer;
@@ -53,6 +54,12 @@ pub struct FigureItem {
     pub suggested: bool,
     /// Rough position on the page, when the file records one.
     pub place: Option<&'static str>,
+    /// It can be marked as decoration: nothing but this picture's own content would lose its tag.
+    pub can_hide: bool,
+    /// Words drawn as part of the picture, which hiding it would silence.
+    pub words: String,
+    /// Marked-content ids of the picture in the page's own content stream.
+    pub marks: Vec<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -121,6 +128,8 @@ pub struct Edits {
     pub language: Option<String>,
     /// Figure id to description.
     pub alt: Vec<(u32, String)>,
+    /// Figures that are decoration: their content becomes an artifact and their tag goes.
+    pub hidden: Vec<u32>,
     /// Field id to label.
     pub labels: Vec<(u32, String)>,
     /// Heading id to level, 1 to 6.
@@ -216,8 +225,32 @@ struct Elem {
     alt: Option<String>,
     has_actual_text: bool,
     bbox: Option<Rect>,
-    /// Page and MCID of all content below this element.
-    content: Vec<(u32, u32)>,
+    /// Everything tagged below this heading or figure.
+    content: Vec<Mark>,
+    /// Holds a link, field or other object, or an element that is more than a wrapper.
+    holds_more: bool,
+    /// Part of a link, which would be left with nothing to say.
+    in_link: bool,
+    parent: Option<u32>,
+}
+
+#[derive(Clone, Copy)]
+struct Mark {
+    page: u32,
+    mcid: u32,
+    /// The form XObject that holds it, when it isn't in the page's own stream.
+    form: Option<u32>,
+}
+
+impl Mark {
+    fn place(self) -> Place {
+        self.form.map_or(Place::Page(self.page), Place::Form)
+    }
+}
+
+/// Elements that only group a picture's own pieces.
+fn is_wrapper(role: &str) -> bool {
+    matches!(role, "Span" | "P" | "Div" | "Art" | "Sect" | "NonStruct")
 }
 
 fn numbers(doc: &Document, o: &Object) -> Option<Rect> {
@@ -259,6 +292,8 @@ struct TreeWalk<'a> {
     seen: HashSet<u32>,
     elems: Vec<Elem>,
     marked: usize,
+    /// How many elements claim each marked-content id.
+    owners: HashMap<(Place, u32), u32>,
 }
 
 impl TreeWalk<'_> {
@@ -292,7 +327,7 @@ impl TreeWalk<'_> {
                 return;
             }
             Object::Int(m) => {
-                self.content(page, *m, open);
+                self.content(page, *m, None, open);
                 return;
             }
             Object::Ref(r) => match doc.get(*r) {
@@ -314,16 +349,23 @@ impl TreeWalk<'_> {
         let page = self.page_of(d).or(page);
         if d.name("Type") == Some(b"MCR") {
             if let Some(m) = d.get("MCID").and_then(|o| doc.resolve(o).as_i64()) {
-                self.content(page, m, open);
+                self.content(page, m, d.get("Stm").and_then(|o| o.as_ref()), open);
             }
             return;
         }
         if d.name("Type") == Some(b"OBJR") {
+            self.holds_more(open);
             return;
         }
         let mut opened = false;
+        if d.name("S").is_none_or(|s| !is_wrapper(&self.role(s))) {
+            self.holds_more(open);
+        }
         if let (Some(id), Some(s)) = (id, d.name("S")) {
             let role = self.role(s);
+            let up = open.last().map(|&i| &self.elems[i]);
+            let parent = up.map(|e| e.id);
+            let in_link = up.is_some_and(|e| e.in_link || e.role == "Link");
             open.push(self.elems.len());
             opened = true;
             self.elems.push(Elem {
@@ -334,6 +376,9 @@ impl TreeWalk<'_> {
                 has_actual_text: d.has("ActualText"),
                 bbox: attribute_bbox(doc, d),
                 content: Vec::new(),
+                holds_more: false,
+                in_link,
+                parent,
             });
         }
         if let Some(k) = d.get("K") {
@@ -344,16 +389,24 @@ impl TreeWalk<'_> {
         }
     }
 
-    fn content(&mut self, page: Option<u32>, mcid: i64, open: &[usize]) {
+    fn holds_more(&mut self, open: &[usize]) {
+        for &i in open {
+            self.elems[i].holds_more = true;
+        }
+    }
+
+    fn content(&mut self, page: Option<u32>, mcid: i64, form: Option<u32>, open: &[usize]) {
         let (Some(page), Ok(mcid)) = (page, u32::try_from(mcid)) else {
             return;
         };
         self.marked += 1;
+        let mark = Mark { page, mcid, form };
+        *self.owners.entry((mark.place(), mcid)).or_default() += 1;
         for &i in open {
             let e = &mut self.elems[i];
             // Long sections hold everything; only headings and figures need their own content.
             if is_heading(&e.role).is_some() || is_figure(&e.role) {
-                e.content.push((page, mcid));
+                e.content.push(mark);
                 e.page.get_or_insert(page);
             }
         }
@@ -375,14 +428,95 @@ fn is_known_role(role: &str) -> bool {
     is_heading(role).is_some() || is_figure(role)
 }
 
-/// Elements of the structure tree and the number of content items tagged by it.
-fn read_tree(doc: &Document) -> (Vec<Elem>, usize) {
+#[derive(Default)]
+struct Tree {
+    elems: Vec<Elem>,
+    /// Number of content items tagged.
+    marked: usize,
+    owners: HashMap<(Place, u32), u32>,
+}
+
+impl Tree {
+    /// Figures that can become decoration without touching anything else on the page.
+    fn hideable(&self, doc: &Document) -> HashSet<u32> {
+        let mut streams: HashMap<Place, HashMap<u32, bool>> = HashMap::new();
+        self.elems
+            .iter()
+            .filter(|e| e.role == "Figure" && !e.holds_more && !e.in_link)
+            .filter(|e| {
+                e.content.iter().all(|m| {
+                    self.owners.get(&(m.place(), m.mcid)) == Some(&1)
+                        && streams
+                            .entry(m.place())
+                            .or_insert_with(|| marks::standalone(doc, m.place()))
+                            .get(&m.mcid)
+                            == Some(&true)
+                })
+            })
+            .map(|e| e.id)
+            .collect()
+    }
+}
+
+/// Make `ids` decoration: their content becomes an artifact, and their tags go, with any
+/// paragraph or heading that held nothing else.
+fn hide_figures(doc: &mut Document, ids: &[u32]) -> Result<(), Error> {
+    let tree = read_tree(doc);
+    let can = tree.hideable(doc);
+    let mut gone: HashSet<u32> = ids.iter().copied().filter(|id| can.contains(id)).collect();
+    if gone.is_empty() {
+        return Ok(());
+    }
+    let mut streams: HashMap<Place, HashSet<u32>> = HashMap::new();
+    for e in tree.elems.iter().filter(|e| gone.contains(&e.id)) {
+        for m in &e.content {
+            streams.entry(m.place()).or_default().insert(m.mcid);
+        }
+    }
+    for (place, mcids) in &streams {
+        marks::make_artifacts(doc, *place, mcids).map_err(|e| Error::State(e.to_string()))?;
+    }
+    let parents: HashMap<u32, (Option<u32>, &str)> = tree
+        .elems
+        .iter()
+        .map(|e| (e.id, (e.parent, e.role.as_str())))
+        .collect();
+    let root = doc.catalog().get("StructTreeRoot").and_then(|o| o.as_ref());
+    // Wrappers inside a hidden figure go with it.
+    for e in &tree.elems {
+        if e.parent.is_some_and(|p| gone.contains(&p)) {
+            gone.insert(e.id);
+        }
+    }
+    let mut owners: Vec<Option<u32>> = gone.iter().map(|id| parents[id].0).collect();
+    while let Some(owner) = owners.pop() {
+        if owner.is_some_and(|o| gone.contains(&o)) {
+            continue;
+        }
+        let Some(n) = owner.or(root) else { continue };
+        let empty = marks::remove_children(doc, n, &gone);
+        if let (true, Some(id)) = (empty, owner) {
+            let (up, role) = parents[&id];
+            if is_wrapper(role) || is_heading(role).is_some() {
+                gone.insert(id);
+                owners.push(up);
+            }
+        }
+    }
+    marks::forget_parents(doc, &gone);
+    for id in gone {
+        doc.objects.remove(&id);
+    }
+    Ok(())
+}
+
+fn read_tree(doc: &Document) -> Tree {
     let Some(root) = doc
         .catalog()
         .get("StructTreeRoot")
         .and_then(|o| doc.resolve_dict(o))
     else {
-        return (Vec::new(), 0);
+        return Tree::default();
     };
     let mut roles = HashMap::new();
     if let Some(rm) = root.get("RoleMap").and_then(|o| doc.resolve_dict(o)) {
@@ -408,11 +542,16 @@ fn read_tree(doc: &Document) -> (Vec<Elem>, usize) {
         seen: HashSet::new(),
         elems: Vec::new(),
         marked: 0,
+        owners: HashMap::new(),
     };
     if let Some(k) = root.get("K") {
         w.walk(k, None, &mut Vec::new(), 0);
     }
-    (w.elems, w.marked)
+    Tree {
+        elems: w.elems,
+        marked: w.marked,
+        owners: w.owners,
+    }
 }
 
 fn place(bbox: Rect, page: Rect) -> Option<&'static str> {
@@ -653,7 +792,7 @@ pub fn prepare(original: &[u8], rebuild: bool) -> Result<Outcome, Error> {
         .collect();
 
     // A tree that tags nothing is no use to a reader and nothing is lost by replacing it.
-    let kept_tags = !rebuild && read_tree(doc).1 > 0;
+    let kept_tags = !rebuild && read_tree(doc).marked > 0;
     let (repaired, missing_fonts) = matching_only(|| -> Result<_, Error> {
         if kept_tags {
             return repair_keeping_tags(original, &before, &runs);
@@ -670,7 +809,8 @@ pub fn prepare(original: &[u8], rebuild: bool) -> Result<Outcome, Error> {
     let (pdf, after) = repaired?;
 
     let fixed = load(&pdf)?;
-    let (elems, _) = read_tree(&fixed);
+    let tree = read_tree(&fixed);
+    let can_hide = tree.hideable(&fixed);
     let mut unreadable_pages = Vec::new();
     for i in 0..pages {
         let (mut all, mut unknown) = (0usize, 0usize);
@@ -685,9 +825,25 @@ pub fn prepare(original: &[u8], rebuild: bool) -> Result<Outcome, Error> {
         }
     }
     let mut words: HashMap<u32, HashMap<u32, String>> = HashMap::new();
+    let mut text_below = |e: &Elem| {
+        let mut text = String::new();
+        for m in e.content.iter().filter(|m| m.form.is_none()) {
+            let on_page = words.entry(m.page).or_insert_with(|| {
+                pagetree_pdftext::mcid_texts(&fixed, m.page)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect()
+            });
+            if let Some(t) = on_page.get(&m.mcid) {
+                text.push_str(t);
+                text.push(' ');
+            }
+        }
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
     let mut figures = Vec::new();
     let mut headings = Vec::new();
-    for e in &elems {
+    for e in &tree.elems {
         if is_figure(&e.role) {
             if e.alt.is_none() && e.has_actual_text {
                 continue;
@@ -703,26 +859,21 @@ pub fn prepare(original: &[u8], rebuild: bool) -> Result<Outcome, Error> {
                     .bbox
                     .zip(e.page.and_then(|p| boxes.get(p as usize).copied()))
                     .and_then(|(b, p)| place(b, p)),
+                can_hide: can_hide.contains(&e.id),
+                words: text_below(e),
+                marks: e
+                    .content
+                    .iter()
+                    .filter(|m| m.form.is_none() && Some(m.page) == e.page)
+                    .map(|m| m.mcid)
+                    .collect(),
             });
         } else if let Some(level) = is_heading(&e.role) {
-            let mut text = String::new();
-            for (page, mcid) in &e.content {
-                let on_page = words.entry(*page).or_insert_with(|| {
-                    pagetree_pdftext::mcid_texts(&fixed, *page)
-                        .unwrap_or_default()
-                        .into_iter()
-                        .collect()
-                });
-                if let Some(t) = on_page.get(mcid) {
-                    text.push_str(t);
-                    text.push(' ');
-                }
-            }
             headings.push(HeadingItem {
                 id: e.id,
                 page: e.page,
                 level,
-                text: text.split_whitespace().collect::<Vec<_>>().join(" "),
+                text: text_below(e),
             });
         }
     }
@@ -770,8 +921,9 @@ fn covers_page(images: &[ImageBlock], page: Rect) -> bool {
 /// Write a person's answers into a file [`prepare`] returned.
 pub fn apply(prepared: &[u8], edits: &Edits) -> Result<Applied, Error> {
     let mut doc = load(prepared)?;
+    hide_figures(&mut doc, &edits.hidden)?;
     let figure_ids: HashSet<u32> = read_tree(&doc)
-        .0
+        .elems
         .iter()
         .filter(|e| is_known_role(&e.role))
         .map(|e| e.id)
@@ -1086,6 +1238,116 @@ mod tests {
         assert_eq!(again.title.as_deref(), Some("Quarterly Report"));
         assert_eq!(again.language.as_deref(), Some("en-GB"));
         assert_eq!(again.figures[0].alt, "Café takings – 2026");
+    }
+
+    /// Two pictures with a paragraph between them, tagged by the engine.
+    fn two_pictures() -> Box<Prepared> {
+        pagetree_pdfobj::fonts::subst::supply(
+            "LiberationSans-Regular",
+            pagetree_pdfobj::fonts::subst::bundled().data.to_vec(),
+        );
+        let raw = image_page(
+            b"BT /F1 18 Tf 72 720 Td (Quarterly Report) Tj ET \
+              q 240 0 0 140 72 520 cm /Im0 Do Q BT /F1 10 Tf 72 400 Td (Body text here.) Tj ET \
+              q 240 0 0 140 72 120 cm /Im0 Do Q",
+        );
+        let Outcome::Ready(p) = prepare(&raw, false).unwrap() else {
+            panic!("blocked")
+        };
+        assert_eq!(p.figures.len(), 2);
+        p
+    }
+
+    #[test]
+    fn a_decorative_picture_loses_its_tag_and_keeps_its_drawing() {
+        let p = two_pictures();
+        assert!(p.figures.iter().all(|f| f.can_hide && f.marks.len() == 1));
+        let edits = Edits {
+            title: Some("Quarterly Report".into()),
+            language: Some("en-GB".into()),
+            alt: vec![(p.figures[1].id, "Sales by month".into())],
+            hidden: vec![p.figures[0].id],
+            declare: Declare::IfPassing,
+            ..Default::default()
+        };
+        let done = apply(&p.pdf, &edits).unwrap();
+        assert!(done.report.passed() && done.declared, "{:#?}", done.report);
+        let doc = load(&done.pdf).unwrap();
+        let content = edit::page_content(&doc, 0).unwrap();
+        let count = |what: &[u8]| content.windows(what.len()).filter(|w| *w == what).count();
+        assert_eq!(count(b"/Im0 Do"), 2, "both pictures are still drawn");
+        let Outcome::Ready(again) = prepare(&done.pdf, false).unwrap() else {
+            panic!("blocked")
+        };
+        assert_eq!(again.figures.len(), 1);
+        assert_eq!(again.figures[0].alt, "Sales by month");
+        assert_eq!(again.headings.len(), p.headings.len());
+    }
+
+    #[test]
+    fn a_picture_that_shares_its_tag_or_sits_in_a_link_cannot_be_hidden() {
+        let p = two_pictures();
+        let mut doc = load(&p.pdf).unwrap();
+        let (a, b) = (p.figures[0].id, p.figures[1].id);
+        doc.get_mut(a)
+            .and_then(|o| o.as_dict_mut())
+            .unwrap()
+            .set("K", Object::Int(p.figures[1].marks[0].into()));
+        let tree = read_tree(&doc);
+        assert!(tree.hideable(&doc).is_empty(), "both claim one sequence");
+
+        let mut doc = load(&p.pdf).unwrap();
+        let up = read_tree(&doc)
+            .elems
+            .iter()
+            .find(|e| e.id == b)
+            .and_then(|e| e.parent)
+            .unwrap();
+        let mut link = Dict::new();
+        link.set("Type", Object::name("StructElem"));
+        link.set("S", Object::name("Link"));
+        link.set("P", Object::Ref(up));
+        link.set("K", Object::Ref(b));
+        let link = doc.add(Object::Dict(link));
+        marks::remove_children(&mut doc, up, &HashSet::from([b]));
+        let d = doc.get_mut(up).and_then(|o| o.as_dict_mut()).unwrap();
+        d.get_mut("K")
+            .and_then(|k| k.as_array_mut())
+            .unwrap()
+            .push(Object::Ref(link));
+        assert_eq!(read_tree(&doc).hideable(&doc), HashSet::from([a]));
+        let before = save(&doc);
+        hide_figures(&mut doc, &[b]).unwrap();
+        assert_eq!(save(&doc), before, "a refused picture changes nothing");
+    }
+
+    #[test]
+    fn a_paragraph_that_held_only_a_decoration_goes_with_it() {
+        let p = two_pictures();
+        let mut doc = load(&p.pdf).unwrap();
+        let id = p.figures[0].id;
+        let up = read_tree(&doc)
+            .elems
+            .iter()
+            .find(|e| e.id == id)
+            .and_then(|e| e.parent)
+            .unwrap();
+        let mut wrap = Dict::new();
+        wrap.set("Type", Object::name("StructElem"));
+        wrap.set("S", Object::name("P"));
+        wrap.set("P", Object::Ref(up));
+        wrap.set("K", Object::Array(vec![Object::Ref(id)]));
+        let wrap = doc.add(Object::Dict(wrap));
+        let d = doc.get_mut(up).and_then(|o| o.as_dict_mut()).unwrap();
+        for o in d.get_mut("K").and_then(|k| k.as_array_mut()).unwrap() {
+            if *o == Object::Ref(id) {
+                *o = Object::Ref(wrap);
+            }
+        }
+        let elems = read_tree(&doc).elems.len();
+        hide_figures(&mut doc, &[id]).unwrap();
+        let doc = load(&save(&doc)).unwrap();
+        assert_eq!(read_tree(&doc).elems.len(), elems - 2);
     }
 
     #[test]

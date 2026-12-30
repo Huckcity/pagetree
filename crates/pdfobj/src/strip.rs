@@ -32,12 +32,12 @@ mod tests {
             b"/StructElem",
             b"/ParentTree",
             b"/MarkInfo",
-            b"/MCID",
         ] {
             assert!(contains(&tagged, needle), "tagged fixture lacks {needle:?}");
         }
 
         let mut doc = Document::load(&tagged).unwrap();
+        assert!(contains(&edit::page_content(&doc, 0).unwrap(), b"/MCID"));
         assert!(read_structure(&doc).is_some());
         strip(&mut doc).unwrap();
         assert!(read_structure(&doc).is_none());
@@ -48,7 +48,6 @@ mod tests {
             b"/ParentTree",
             b"/MarkInfo",
             b"/H1",
-            b"/MCID",
         ] {
             assert!(
                 !contains(&out, needle),
@@ -56,5 +55,8 @@ mod tests {
                 String::from_utf8_lossy(needle)
             );
         }
+        // Page streams are compressed, so look inside.
+        let doc = Document::load(&out).unwrap();
+        assert!(!contains(&edit::page_content(&doc, 0).unwrap(), b"/MCID"));
     }
 }

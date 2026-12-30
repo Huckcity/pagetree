@@ -37,7 +37,9 @@ async function prepare({ data, rebuild }) {
   const bytes = new Uint8Array(data);
   let summary = start(bytes, rebuild);
   if (await supplyFonts(summary)) summary = start(bytes, rebuild);
-  return { summary };
+  // The page draws the pictures from this copy; a file without any doesn't need it.
+  const draft = summary.figures && summary.figures.length ? current.draft().buffer : null;
+  return { summary, draft };
 }
 
 function save({ answers }) {
@@ -45,6 +47,7 @@ function save({ answers }) {
   if (answers.title) current.set_title(answers.title);
   if (answers.language) current.set_language(answers.language);
   for (const [id, text] of answers.alt) current.set_alt(id, text);
+  for (const id of answers.hidden) current.hide_figure(id);
   for (const [id, text] of answers.labels) current.set_label(id, text);
   for (const [id, level] of answers.headings) current.set_heading(id, level);
   if (answers.declare !== null) current.set_declare(answers.declare);
@@ -58,7 +61,7 @@ self.onmessage = async ({ data: msg }) => {
   try {
     await ready;
     const out = msg.kind === 'prepare' ? await prepare(msg) : save(msg);
-    self.postMessage({ id: msg.id, ok: true, ...out }, out.pdf ? [out.pdf] : []);
+    self.postMessage({ id: msg.id, ok: true, ...out }, [out.pdf, out.draft].filter(Boolean));
   } catch (err) {
     self.postMessage({ id: msg.id, ok: false, error: String((err && err.message) || err) });
   }

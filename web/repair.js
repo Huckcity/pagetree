@@ -8,6 +8,51 @@ const el = (tag, cls, text) => {
 };
 const plural = (n, one, many = `${one}s`) => `${n.toLocaleString('en-GB')} ${n === 1 ? one : many}`;
 
+/** Small images of the pictures in `data`, drawn a page at a time when they scroll into view. */
+function thumbnails(data) {
+  let drawing = null;
+  const open = () => {
+    drawing ||= import('/figures.js').then((m) => m.open(data));
+    return drawing;
+  };
+  const slots = new Map();
+  const watch = new IntersectionObserver((entries) => {
+    for (const e of entries) {
+      const f = e.isIntersecting && slots.get(e.target);
+      if (!f) continue;
+      const same = [...slots].filter(([, g]) => g.page === f.page);
+      same.forEach(([slot]) => { slots.delete(slot); watch.unobserve(slot); });
+      open().then((d) => d.draw(f.page, same.map(([, g]) => g.marks))).catch(() => []).then((images) => {
+        same.forEach(([slot], i) => {
+          const image = images[i];
+          if (image && image !== 'invisible') {
+            image.setAttribute('aria-hidden', 'true');
+            slot.replaceChildren(image);
+          } else {
+            slot.replaceChildren(el('span', 'note', image ? 'Nothing visible' : 'No preview'));
+          }
+        });
+      });
+    }
+  }, { rootMargin: '300px' });
+  return {
+    add(f) {
+      const slot = el('div', 'repair-thumb');
+      if (f.page && f.marks.length) {
+        slots.set(slot, f);
+        watch.observe(slot);
+      } else {
+        slot.append(el('span', 'note', 'No preview'));
+      }
+      return slot;
+    },
+    close() {
+      watch.disconnect();
+      if (drawing) drawing.then((d) => d.close()).catch(() => {});
+    },
+  };
+}
+
 // Rule -> [what was repaired, what is left]. The second is shown only if the check still fails.
 const RULES = {
   'ua-marked': ['Marked the file as tagged', 'The file is not marked as tagged.'],
@@ -149,7 +194,11 @@ export async function repairFile(file, host, say = () => {}) {
     say(`${file.name}: ${title}.`);
   };
 
+  let thumbs = null;
+
   async function load(rebuild) {
+    if (thumbs) thumbs.close();
+    thumbs = null;
     body.replaceChildren();
     setStamp('busy', 'Working');
     meta.textContent = 'Repairing…';
@@ -166,6 +215,7 @@ export async function repairFile(file, host, say = () => {}) {
       return stop('Pagetree could not repair this file', `The file may be damaged. The repair reported: ${res.error || res.summary.error}.`);
     }
     if (BLOCKED[res.summary.status]) return stop(...BLOCKED[res.summary.status]);
+    if (res.draft) thumbs = thumbnails(res.draft);
     return show(res.summary, rebuild);
   }
 
@@ -247,19 +297,47 @@ export async function repairFile(file, host, say = () => {}) {
 
     // Pictures
     const alt = new Map();
+    const decorative = new Map();
+    const isHidden = (f) => decorative.has(f) && decorative.get(f).checked;
     if (s.figures.length) {
       const missing = s.figures.filter((f) => !f.alt).length;
       const box = section(form, `Pictures (${s.figures.length.toLocaleString('en-GB')})`,
-        `${missing ? `${plural(missing, 'picture needs', 'pictures need')} a description.` : 'Every picture has a description.'} Say what the picture tells the reader. For a logo, give the name on it.`);
+        `${missing ? `${plural(missing, 'picture needs', 'pictures need')} a description.` : 'Every picture has a description.'} Say what the picture tells the reader. For a logo, give the name on it. If it is only there for looks, such as a border, a background or a divider, mark it as decorative and a screen reader will pass over it. When one picture comes in several pieces, describe the first piece and mark the others.`);
       const add = (f, i, parent) => {
         const t = el('textarea');
         t.rows = 2;
         t.value = f.alt;
         const where = [f.page ? `page ${f.page}` : '', f.place || ''].filter(Boolean).join(', ');
-        const w = field(parent, `Picture ${i + 1}${where ? ` (${where})` : ''}`, t,
+        const row = el('div', 'repair-picture');
+        const side = el('div');
+        row.append(thumbs.add(f), side);
+        parent.append(row);
+        const w = field(side, `Picture ${i + 1}${where ? ` (${where})` : ''}`, t,
           f.suggested ? 'Taken from the caption. Check that it describes the picture.' : '');
-        if (f.page) w.append(pageLink(f.page));
-        if (!f.alt) w.classList.add('needs');
+        const foot = el('div', 'repair-foot');
+        if (f.can_hide) {
+          const box = el('input');
+          box.type = 'checkbox';
+          box.id = `r${nextId++}`;
+          const l = el('label');
+          l.htmlFor = box.id;
+          l.append(box, document.createTextNode('Decorative'), el('span', 'visually-hidden', ` (picture ${i + 1})`));
+          foot.append(l);
+          const words = f.words && el('p', 'note', `These words are drawn in the picture and will not be read out: “${f.words.length > 160 ? `${f.words.slice(0, 160)}…` : f.words}”`);
+          if (words) words.setAttribute('role', 'status');
+          box.addEventListener('change', () => {
+            t.disabled = box.checked;
+            row.classList.toggle('hidden-picture', box.checked);
+            if (words && box.checked) w.append(words);
+            else if (words) words.remove();
+          });
+          decorative.set(f, box);
+        } else {
+          foot.append(el('span', 'note', 'Shares its tag with a link or other content, so it needs a description.'));
+        }
+        if (f.page) foot.append(pageLink(f.page));
+        w.append(foot);
+        if (!f.alt) row.classList.add('needs');
         alt.set(f, t);
       };
       const rows = s.figures.map((f, i) => [f, i]);
@@ -384,7 +462,8 @@ export async function repairFile(file, host, say = () => {}) {
       const answers = {
         title: title.value.trim(),
         language: lang.value,
-        alt: written(alt),
+        alt: written([...alt].filter(([f]) => !isHidden(f))),
+        hidden: s.figures.filter(isHidden).map((f) => f.id),
         labels: written(labels),
         headings: headings.filter(([h, sel]) => Number(sel.value) !== h.level).map(([h, sel]) => [h.id, Number(sel.value)]),
         declare: agree.checked ? true : s.declared ? null : false,
@@ -392,7 +471,7 @@ export async function repairFile(file, host, say = () => {}) {
       // Items in a batch nobody opened still count as blank.
       const blank = (items, controls, was) =>
         items.filter((f) => !(controls.has(f) ? controls.get(f).value : f[was]).trim()).length;
-      const blanks = blank(s.figures, alt, 'alt');
+      const blanks = blank(s.figures.filter((f) => !isHidden(f)), alt, 'alt');
       const bare = blank(s.fields, labels, 'label');
       if (!answers.title || blanks || bare || textless) answers.declare = s.declared ? null : false;
       const res = await ask({ kind: 'save', answers });

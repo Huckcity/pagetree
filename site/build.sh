@@ -19,6 +19,14 @@ cp web/*.html web/*.css web/*.js web/*.svg web/robots.txt web/sitemap.xml site/p
 for d in web/*/; do
   [ -d "$d" ] && cp -r "$d" site/public/
 done
+# pdf.js draws the pictures on the repair page. The legacy build runs in older browsers too.
+[ -d site/node_modules/pdfjs-dist ] || npm ci --prefix site --ignore-scripts --no-audit --no-fund
+PDFJS=site/node_modules/pdfjs-dist
+mkdir -p site/public/pdfjs/wasm
+cp "$PDFJS"/legacy/build/pdf.min.mjs "$PDFJS"/legacy/build/pdf.worker.min.mjs "$PDFJS"/LICENSE site/public/pdfjs/
+cp "$PDFJS"/wasm/{jbig2,openjpeg,qcms_bg}.wasm "$PDFJS"/wasm/LICENSE_{JBIG2,OPENJPEG,QCMS,PDFJS_JBIG2,PDFJS_OPENJPEG,PDFJS_QCMS} site/public/pdfjs/wasm/
+cp -r "$PDFJS"/cmaps "$PDFJS"/standard_fonts site/public/pdfjs/
+
 cp site/public-claim.js site/public/claim.js
 
 PUB="$(grep -o '"LICENCE_PUBLIC_KEY": "[^"]*"' site/wrangler.jsonc | cut -d'"' -f4)"

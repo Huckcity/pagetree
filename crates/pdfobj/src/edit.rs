@@ -40,7 +40,7 @@ pub enum McidSpec {
     Artifact,
 }
 
-fn page_obj(doc: &Document, index: u32) -> Result<ObjNum, EditError> {
+pub(crate) fn page_obj(doc: &Document, index: u32) -> Result<ObjNum, EditError> {
     doc.pages()
         .get(index as usize)
         .copied()
@@ -77,11 +77,17 @@ pub fn page_content(doc: &Document, index: u32) -> Result<Vec<u8>, EditError> {
     Ok(out)
 }
 
-fn replace_page_content(doc: &mut Document, index: u32, data: Vec<u8>) -> Result<(), EditError> {
+pub(crate) fn replace_page_content(
+    doc: &mut Document,
+    index: u32,
+    data: Vec<u8>,
+) -> Result<(), EditError> {
     let p = page_obj(doc, index)?;
-    let mut dict = Dict::new();
-    dict.set("Length", Object::Int(data.len() as i64));
-    let stream = Stream { dict, data };
+    let mut stream = Stream {
+        dict: Dict::new(),
+        data: Vec::new(),
+    };
+    filters::set_stream_data(&mut stream, &data, &[]);
     let n = doc.add(Object::Stream(stream));
     let page = doc
         .get_mut(p)
@@ -166,7 +172,7 @@ fn bdc_remove(doc: &Document, op: &Op, tag: &[u8], props: Option<&Dict>) -> bool
 }
 
 /// Resolve `/Resources` for a page, walking up the `/Pages` `/Parent` chain if inherited.
-fn page_resources_dict(doc: &Document, page: ObjNum) -> Option<Dict> {
+pub(crate) fn page_resources_dict(doc: &Document, page: ObjNum) -> Option<Dict> {
     let mut cur = Some(page);
     let mut depth = 0;
     while let Some(n) = cur {

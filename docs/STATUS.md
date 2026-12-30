@@ -184,6 +184,32 @@ Measured on 216 PDFs from US city websites, blanks filled with test text, engine
 Median 0.1 s a file, slowest 9.5 s. The page was run in Chromium and Firefox at 1366 and 390 px; axe
 found no violations. WebKit was not run.
 
+### Decorative pictures (30 December 2026)
+
+Each picture has a **Decorative** box. Ticking it turns the picture's marked content into an
+`/Artifact`, removes its tag and its parent-tree entries, and removes a paragraph or heading that held
+nothing else (`hide_figures` in `assist.rs`, `crates/pdfobj/src/marks.rs`). The box is missing, with
+the reason, when the picture is part of a link, holds other tagged content, or shares its marked
+content. If words are drawn in the picture, the page lists them before they are silenced.
+
+Previews come from pdf.js (`web/figures.js`, loaded only for files with pictures). Each picture is
+drawn by itself, because cutting it out of the page also showed whatever was printed over it.
+"Nothing visible" means the picture is transparent or clipped away in the file.
+
+Every picture that allows it was hidden in the same 216 files, and compared with the same repair
+without hiding:
+
+| | Own tags kept | New tags |
+|---|---|---|
+| Pictures, and how many could be hidden | 2,605, 2,593 | 2,203, 2,203 |
+| veraPDF passes of 188, before and after hiding | 111, 111 | 171, 171 |
+| Files that went from pass to fail | 0 | 0 |
+| `pdftotext -layout` output changed | 0 | 0 |
+| Pixels changed at 40 dpi, first 40 pages | 1 (faint edge of one line) | 0 |
+
+The page was run in Chromium (1366 and 390 px) and Firefox (1366 px); axe found no violations. WebKit
+was not run. Rewritten page streams are now compressed.
+
 The same work fixed defects in the command line and API: tag elements with marked content had no
 `/Pg`, some ligatures and apostrophes extracted as the wrong text after a rebuild, and labels with
 accents were written in the wrong encoding. The v0.1.1 binaries still have these. `pagetree fix --rebuild` on the same

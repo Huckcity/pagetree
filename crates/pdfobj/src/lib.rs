@@ -24,6 +24,7 @@ pub mod fonts;
 pub mod icc;
 pub mod jpx;
 pub mod lexer;
+pub mod marks;
 pub mod object;
 pub mod read;
 pub mod strip;

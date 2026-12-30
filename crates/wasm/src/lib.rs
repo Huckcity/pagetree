@@ -122,12 +122,16 @@ fn format_prepared_json(p: &Prepared) -> String {
             f.embedded
         )),
         json_list(&p.figures, |f| format!(
-            "{{\"id\":{},\"page\":{},\"alt\":\"{}\",\"suggested\":{},\"place\":{}}}",
+            "{{\"id\":{},\"page\":{},\"alt\":\"{}\",\"suggested\":{},\"place\":{},\
+             \"can_hide\":{},\"words\":\"{}\",\"marks\":{}}}",
             f.id,
             json_page(f.page),
             json_escape(&f.alt),
             f.suggested,
-            json_opt(f.place)
+            json_opt(f.place),
+            f.can_hide,
+            json_escape(&f.words),
+            json_list(&f.marks, |m| m.to_string())
         )),
         json_list(&p.fields, |f| format!(
             "{{\"id\":{},\"page\":{},\"name\":\"{}\",\"label\":\"{}\",\"suggested\":{}}}",
@@ -193,6 +197,11 @@ impl Repair {
         self.json.clone()
     }
 
+    /// The repaired file before any answers, for showing its pictures.
+    pub fn draft(&self) -> Vec<u8> {
+        self.pdf.clone()
+    }
+
     pub fn clear_edits(&mut self) {
         self.edits = Edits::default();
     }
@@ -207,6 +216,11 @@ impl Repair {
 
     pub fn set_alt(&mut self, id: u32, text: &str) {
         self.edits.alt.push((id, text.to_string()));
+    }
+
+    /// Mark a picture as decoration, so a screen reader passes over it.
+    pub fn hide_figure(&mut self, id: u32) {
+        self.edits.hidden.push(id);
     }
 
     pub fn set_label(&mut self, id: u32, text: &str) {
