@@ -1,6 +1,7 @@
-// Repairs one PDF at a time off the main thread. The file never leaves the browser; the only
+// Repairs PDFs off the main thread, one at a time in each worker. The file never leaves the browser; the only
 // requests are for the open fonts some repairs embed.
 import init, { Repair, supply_font } from './pkg/pagetree_wasm.js';
+import { crc32 } from './zip.js';
 
 const ready = init();
 const supplied = new Set();
@@ -54,14 +55,45 @@ function save({ answers }) {
   const pdf = current.save();
   const result = JSON.parse(current.saved_report());
   if (result.error || !pdf.length) throw new Error(result.error || 'the file could not be written');
-  return { result, pdf: pdf.buffer };
+  return { result, pdf: pdf.buffer, crc: crc32(pdf) };
 }
+
+/**
+ * Repair a file from a folder without asking anything. Titles, descriptions and labels found in the
+ * file are written, and the page lists the suggested ones for a person to check. A file that passes
+ * already comes back without a new copy.
+ */
+async function batch({ data, language }) {
+  const { summary: s } = await prepare({ data, rebuild: false });
+  if (s.status !== 'ready') return { summary: s };
+  const textless = s.scanned_pages.length + s.unreadable_pages.length;
+  if (!textless && !s.before.findings.some((f) => f.severity === 'Error' && f.rule !== 'ua-pdfuaid')) {
+    return { summary: s };
+  }
+  return {
+    summary: s,
+    ...save({
+      answers: {
+        title: s.title || s.title_suggestion || '',
+        language: s.language || language,
+        alt: s.figures.filter((f) => f.alt).map((f) => [f.id, f.alt]),
+        hidden: [],
+        labels: s.fields.filter((f) => f.label).map((f) => [f.id, f.label]),
+        headings: [],
+        declare: s.declared ? null : false,
+      },
+    }),
+  };
+}
+
+const KINDS = { prepare, save, batch };
 
 self.onmessage = async ({ data: msg }) => {
   try {
-    await ready;
-    const out = msg.kind === 'prepare' ? await prepare(msg) : save(msg);
-    self.postMessage({ id: msg.id, ok: true, ...out }, [out.pdf, out.draft].filter(Boolean));
+    const wasm = await ready;
+    const out = await KINDS[msg.kind](msg);
+    // WebAssembly memory never shrinks, so the page replaces a worker that has grown large.
+    self.postMessage({ id: msg.id, ok: true, heap: wasm.memory.buffer.byteLength, ...out }, [out.pdf, out.draft].filter(Boolean));
   } catch (err) {
     self.postMessage({ id: msg.id, ok: false, error: String((err && err.message) || err) });
   }

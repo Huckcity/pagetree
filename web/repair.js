@@ -1,12 +1,12 @@
 // Repair a PDF in the browser: Pagetree does what a machine can be sure of, then asks for the rest.
 
-const el = (tag, cls, text) => {
+export const el = (tag, cls, text) => {
   const n = document.createElement(tag);
   if (cls) n.className = cls;
   if (text !== undefined) n.textContent = text;
   return n;
 };
-const plural = (n, one, many = `${one}s`) => `${n.toLocaleString('en-GB')} ${n === 1 ? one : many}`;
+export const plural = (n, one, many = `${one}s`) => `${n.toLocaleString('en-GB')} ${n === 1 ? one : many}`;
 
 /** Small images of the pictures in `data`, drawn a page at a time when they scroll into view. */
 function thumbnails(data) {
@@ -54,7 +54,7 @@ function thumbnails(data) {
 }
 
 // Rule -> [what was repaired, what is left]. The second is shown only if the check still fails.
-const RULES = {
+export const RULES = {
   'ua-marked': ['Marked the file as tagged', 'The file is not marked as tagged.'],
   'ua-suspects': ['', 'The program that made this file marked its own tags as unreliable. Check the reading order.'],
   'ua-structtree': ['Added tags, so a screen reader can follow the page', 'The file has no tags.'],
@@ -93,18 +93,34 @@ const RULES = {
   'ua-oc-as': ['Corrected the layer settings', 'The layer settings can hide content.'],
   'ua-embedded-file': ['Named the attachments', 'Some attachments have no name.'],
   'ua-xmp-prefix': ['', 'The file states its PDF/UA version in a form readers cannot use.'],
+  'ua-rolemap-standard': ['', 'Some tags have names a screen reader does not know.'],
+  'ua-rolemap-target': ['', 'Some tags have names a screen reader does not know.'],
+  'ua-rolemap-cycle': ['', 'Some tags are defined in terms of each other.'],
+  'ua-parenttree': ['', 'Some text is not joined to its tag.'],
+  'ua-structparents': ['', 'Some pages are not joined to their tags.'],
+  'ua-struct-elem-p': ['', 'Some tags do not say which tag they belong to.'],
+  'ua-struct-elem-s': ['', 'Some tags do not say what kind they are.'],
+  'ua-empty-elem': ['', 'Some tags have nothing in them.'],
+  'ua-note-id': ['', 'Some footnotes have no identifier.'],
+  'ua-note-id-unique': ['', 'Some footnotes share an identifier.'],
+  'ua-font-notdef': ['', 'Some text uses a character the font does not have.'],
+  'ua-font-widths': ['', 'Some letter widths in the file do not match the font.'],
+  'ua-font-symbolic-encoding': ['', 'A symbol font is stored in a way some readers cannot follow.'],
+  'ua-font-tt-encoding': ['', 'A font is stored in a way some readers cannot follow.'],
+  'ua-font-cidtogidmap': ['', 'A font does not say which shape belongs to which letter.'],
+  'ua-font-cmap-embed': ['', 'A font relies on a character table that is not in the file.'],
   'ua-xfa': ['', 'This is an XFA form, which most screen readers cannot open.'],
 };
-const LAST = new Set(['ua-pdfuaid']);
+export const LAST = new Set(['ua-pdfuaid']);
 
-const BLOCKED = {
+export const BLOCKED = {
   password: ['This file needs a password', 'Open it in a PDF reader, save a copy without the password, and choose that copy.'],
   restricted: ['The owner has restricted this file', 'It is locked against changes, and a repaired copy would drop that lock. Ask whoever made it for an unlocked copy.'],
   signed: ['This file is signed', 'Any change breaks a digital signature. Repair the file before it is signed, then sign the repaired copy.'],
   scan: ['This file is a scan', 'Its pages are pictures with no text to tag. Run text recognition (OCR) on it first, or go back to the original document. Then choose the new file.'],
 };
 
-const LANGUAGES = [
+export const LANGUAGES = [
   ['en-US', 'English (United States)'], ['en-GB', 'English (United Kingdom)'], ['en', 'English'],
   ['es', 'Spanish'], ['es-US', 'Spanish (United States)'], ['fr', 'French'], ['fr-CA', 'French (Canada)'],
   ['de', 'German'], ['it', 'Italian'], ['pt', 'Portuguese'], ['nl', 'Dutch'], ['pl', 'Polish'],
@@ -138,7 +154,7 @@ function ask(message, transfer = []) {
   });
 }
 
-const failing = (report) =>
+export const failing = (report) =>
   [...new Set(report.findings.filter((f) => f.severity === 'Error').map((f) => f.rule))];
 
 function section(parent, title, note) {
@@ -166,8 +182,22 @@ function ruleList(rules, report) {
   return ul;
 }
 
-/** Repair `file` and show the result in `host`. `say` updates the page's status line. */
-export async function repairFile(file, host, say = () => {}) {
+/** Fill `select` with languages and choose the closest to `wanted`. */
+export function chooseLanguage(select, wanted, keep = false) {
+  const known = LANGUAGES.find(([c]) => c.toLowerCase() === wanted.toLowerCase())
+    || LANGUAGES.find(([c]) => c === wanted.split('-')[0]);
+  if (!known && keep) select.append(new Option(wanted, wanted));
+  LANGUAGES.forEach(([c, n]) => select.append(new Option(n, c)));
+  select.value = known ? known[0] : keep ? wanted : 'en';
+}
+
+/**
+ * Repair `file` and show the result in `host`. `say` updates the page's status line.
+ *
+ * A folder passes `language` for files that don't state one, and `onSave`, which gets each saved copy
+ * and returns true when the folder keeps it, so it isn't downloaded on its own as well.
+ */
+export async function repairFile(file, host, say = () => {}, { language = '', onSave = null } = {}) {
   const view = URL.createObjectURL(file);
   host.replaceChildren();
   const card = el('article', 'report-card repair');
@@ -287,12 +317,7 @@ export async function repairFile(file, host, say = () => {}) {
         ? 'The file had no usable title. This one comes from its first heading.'
         : 'The file has no usable title. Say what the document is, as you would on a web page.');
     const lang = el('select');
-    const chosen = s.language || (navigator.language || 'en-US');
-    const known = LANGUAGES.find(([c]) => c.toLowerCase() === chosen.toLowerCase())
-      || LANGUAGES.find(([c]) => c === chosen.split('-')[0]);
-    if (!known && s.language) lang.append(new Option(s.language, s.language));
-    LANGUAGES.forEach(([c, n]) => lang.append(new Option(n, c)));
-    lang.value = known ? known[0] : s.language || 'en';
+    chooseLanguage(lang, s.language || language || navigator.language || 'en-US', !!s.language);
     field(basics, 'Main language', lang, s.language ? '' : 'The file does not say. A screen reader uses this to choose its voice.');
 
     // Pictures
@@ -485,7 +510,6 @@ export async function repairFile(file, host, say = () => {}) {
       const a = el('a', '', 'Download it again');
       a.href = url;
       a.download = `${file.name.replace(/\.pdf$/i, '')}-accessible.pdf`;
-      a.click();
 
       const remain = failing(res.result.report).filter((r) => !LAST.has(r));
       const people = [];
@@ -501,6 +525,16 @@ export async function repairFile(file, host, say = () => {}) {
       out.append(el('p', 'note', res.result.declared
         ? 'The file says it meets PDF/UA-1. A machine cannot judge whether a description or a reading order makes sense, so that part rests on your check.'
         : 'The file does not say it meets PDF/UA-1. It will once every check passes, nothing is blank and you have ticked the box above.'));
+      const kept = onSave && onSave({
+        pdf: res.pdf, crc: res.crc, report: res.result.report, textless, blanks, bare,
+        title: answers.title, language: answers.language,
+      });
+      if (kept) {
+        a.textContent = 'Download this file on its own';
+        out.append(el('p', 'note', 'This copy replaces the earlier one in your folder.'));
+      } else {
+        a.click();
+      }
       out.append(a);
       say(`${file.name}: repaired copy saved.`);
     });
@@ -530,4 +564,10 @@ export async function repairFile(file, host, say = () => {}) {
   }
 
   await load(false);
+  return {
+    close() {
+      if (thumbs) thumbs.close();
+      URL.revokeObjectURL(view);
+    },
+  };
 }

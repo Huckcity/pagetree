@@ -216,6 +216,27 @@ accents were written in the wrong encoding. The v0.1.1 binaries still have these
 216 files passes veraPDF on 214 before and after the change, and extracts the right text on 7 more
 files. The 416-document scoreboard has not been rerun since.
 
+### Folders (31 December 2026)
+
+Several PDFs or a folder on `/repair/` open a list (`web/folder.js`). Up to four workers repair the
+files, a worker that fails, takes over three minutes or grows past 600 MB is replaced, and each file
+shows what it still needs. Opening one gives the single-file page, and its answers replace that file's
+copy. `web/zip.js` writes the ZIP (same names and folders, stored, split at 1 GB) and the spreadsheet.
+
+Three files are free. More than that, together, needs a Pro, Team, Site or Hosted Batch key, checked in
+the browser (`restore` and `activate` in `web/licence.js`). A key saved in another tab unlocks an open
+folder. The claim page and key email now link to `/repair/#key=…`, except for Hosted Batch keys.
+
+Nothing in a folder is declared PDF/UA unless the file already was. Suggested titles, descriptions and
+labels are written and listed under "please check". Tags are kept, as with one file.
+
+216 city PDFs (375 MB) in Chromium on the 5800X took 30 s: 166 repaired copies, 22 that already passed,
+28 left alone. No answers were given, so 139 needed a person. veraPDF 1.30.4 agreed on 164 of the 166
+copies about whether any fault other than the missing PDF/UA statement was left. The two it failed and
+we passed break rules in issue 11. Of the 22, 21 fail veraPDF only on that statement; the other is
+issue 11 again (7.1-3). Checked in Chromium (1366 and 390 px) and Firefox (1366 px); axe found no
+violations. WebKit was not run.
+
 ## Next actions (post-v0.1.1 / M2-M4)
 
 1. Replace eager ToUnicode materialisation with lazy ranges. Diagnosed 2026-12-03: the
@@ -236,7 +257,6 @@ files. The 416-document scoreboard has not been rerun since.
 4. Hosted Batch is sold as £99/month flat "for up to 10,000 pages a month", but the API does not
    count pages per key. Counting per licence id (in memory, reset monthly) would let support see
    heavy users; nothing is billed per page.
-5. Folder repair in the browser for Pro (issue 7).
 
 ## Open merges
 

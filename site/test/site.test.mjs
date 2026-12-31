@@ -736,3 +736,44 @@ test('a paid audit order is recorded and emailed once, and never becomes a licen
   const refund = { type: 'charge.refunded', livemode: false, data: { object: { refunded: true, payment_intent: 'pi_audit_1' } } };
   assert.equal(await (await post(refund)).text(), 'ignored: no licence for that payment');
 });
+
+test('folder ZIP opens in unzip with the right names and bytes, and large folders split', async () => {
+  const { zip, crc32, parts } = await import('../../web/zip.js');
+  const { mkdtemp, writeFile } = await import('node:fs/promises');
+  const { execFileSync } = await import('node:child_process');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  assert.equal(crc32(new TextEncoder().encode('123456789')), 0xcbf43926);
+  const entry = (path, text) => {
+    const bytes = new TextEncoder().encode(text);
+    return { path, blob: new Blob([bytes]), crc: crc32(bytes) };
+  };
+  const entries = [entry('plans/budget.pdf', 'one'), entry('plans/2026/Áras é.pdf', 'two two')];
+  const file = join(await mkdtemp(join(tmpdir(), 'pagetree-zip-')), 'a.zip');
+  await writeFile(file, Buffer.from(await zip(entries).arrayBuffer()));
+  const py = 'import sys,zipfile,json;z=zipfile.ZipFile(sys.argv[1]);assert z.testzip() is None;print(json.dumps({n:z.read(n).decode() for n in z.namelist()}))';
+  assert.deepEqual(JSON.parse(execFileSync('python3', ['-I', '-c', py, file])), {
+    'plans/budget.pdf': 'one',
+    'plans/2026/Áras é.pdf': 'two two',
+  });
+  const sized = [40, 50, 20, 200, 10].map((size) => ({ blob: { size } }));
+  assert.deepEqual(parts(sized, 100).map((g) => g.length), [2, 1, 1, 1]);
+  assert.deepEqual(parts(sized, 1e6, 2).map((g) => g.length), [2, 2, 1]);
+});
+
+test('spreadsheet cells are quoted, and names that look like formulas stay text', async () => {
+  const { csv } = await import('../../web/zip.js');
+  assert.equal(csv([['=HYPERLINK("x")', 'a,b', -1, '']]), '\ufeff"\'=HYPERLINK(""x"")","a,b",-1,\r\n');
+});
+
+test('a Pro key opens folder repair from the claim page and the email, and an API key does not', async () => {
+  const { claimPage } = await import('../src/pages.js');
+  const { keyEmail } = await import('../src/sales.js');
+  const made = (k) => ({ key: 'PGT1.a-b.c_d', payload: { k, id: 'x', iat: 1796256000 } });
+  assert.match(await claimPage(made('pro')).text(), /href="\/repair\/#key=PGT1\.a-b\.c_d"/);
+  assert.match(await claimPage(made('api')).text(), /href="\/#key=PGT1\.a-b\.c_d"/);
+  const pro = keyEmail([made('pro')], 'https://pagetree.dev');
+  assert.match(pro.text, /https:\/\/pagetree\.dev\/repair\/#key=PGT1\.a-b\.c_d/);
+  assert.match(pro.html, /href="https:\/\/pagetree\.dev\/repair\/#key=/);
+  assert.match(keyEmail([made('api')], 'https://pagetree.dev').text, /https:\/\/pagetree\.dev\/#key=/);
+});

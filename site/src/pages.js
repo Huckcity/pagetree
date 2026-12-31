@@ -65,12 +65,14 @@ const day = (unix) => new Date(unix * 1000).toISOString().slice(0, 10);
 
 export function claimPage({ key, payload }) {
   const name = KIND_NAME[payload.k] || 'Pagetree';
+  // Hosted Batch is used through the API; every other key opens folder repair.
+  const folder = payload.k !== 'api';
   const fileText = `${name} licence key\n\n${key}\n\nLicence ${payload.id}, issued ${day(payload.iat)}.\nRecover lost keys at /lost on pagetree.dev.\n`;
   return html(`${HEAD('Your licence key')}
 <section class="hero">
   <div class="eyebrow">Payment received</div>
   <h1>Your ${esc(name)} licence key is ready.</h1>
-  <p class="lede">Verify this key in your browser with one click, and store a copy for your command-line tools and build runners. This page remains valid if you bookmark it.</p>
+  <p class="lede">${folder ? 'Use the key in this browser to repair whole folders of PDFs, and keep a copy for the command-line tool.' : 'Verify this key in your browser with one click, and store a copy for your build runners.'} This page remains valid if you bookmark it.</p>
   <div class="claim-box">
     <div class="report-head">
       <div>
@@ -82,7 +84,7 @@ export function claimPage({ key, payload }) {
     <label for="k" class="note">Signed offline Ed25519 key</label>
     <textarea id="k" class="claim-key" readonly spellcheck="false">${esc(key)}</textarea>
     <div class="report-actions">
-      <a class="btn primary" id="usekey" href="/#key=${encodeURIComponent(key)}">Use key in this browser</a>
+      <a class="btn primary" id="usekey" href="${folder ? '/repair/' : '/'}#key=${encodeURIComponent(key)}">Use key in this browser</a>
       <button type="button" class="btn secondary" data-copy="k">Copy key</button>
       <a class="btn secondary" download="pagetree-licence.txt" href="data:text/plain;charset=utf-8,${encodeURIComponent(fileText)}">Save as text file</a>
     </div>

@@ -1,9 +1,7 @@
 // Pagetree browser checker: validates PDF/UA-1 and PDF/UA-2 locally via WebAssembly.
-import { verify, TIER_NAMES } from './licence.js';
+import { activate, restore, STORAGE_KEY, TIER_NAMES } from './licence.js';
 import { repairFile } from './repair.js';
 
-const STORAGE_KEY = 'pagetree-licence';
-const REVOKED_PATH = '/' + ['a', 'p', 'i'].join('') + '/licence/revoked';
 const $ = (sel) => document.querySelector(sel);
 
 const dropzone = $('#dropzone');
@@ -388,12 +386,11 @@ function showKeyPrompt() {
   msg.setAttribute('role', 'status');
 
   applyBtn.addEventListener('click', async () => {
-    const res = await verify(input.value);
+    const res = await activate(input.value);
     if (!res.valid) {
       msg.textContent = res.reason;
       return;
     }
-    localStorage.setItem(STORAGE_KEY, res.key);
     activeLicence = res.payload;
     renderActiveLicence(res.payload);
   });
@@ -407,32 +404,8 @@ function showKeyPrompt() {
 }
 
 async function restoreLicence() {
-  const hashKey = new URLSearchParams(location.hash.slice(1)).get('key');
-  if (hashKey) {
-    const res = await verify(hashKey);
-    if (res.valid) {
-      localStorage.setItem(STORAGE_KEY, res.key);
-      history.replaceState(null, '', location.pathname);
-    }
-  }
-  const saved = localStorage.getItem(STORAGE_KEY);
-  if (!saved) return;
-  const res = await verify(saved);
-  if (!res.valid) return;
-  try {
-    const revResp = await fetch(REVOKED_PATH);
-    if (revResp.ok) {
-      const data = await revResp.json();
-      if (Array.isArray(data.revoked) && data.revoked.includes(res.payload.id)) {
-        localStorage.removeItem(STORAGE_KEY);
-        return;
-      }
-    }
-  } catch {
-    // Offline: keep the verified local key.
-  }
-  activeLicence = res.payload;
-  renderActiveLicence(res.payload);
+  activeLicence = await restore();
+  if (activeLicence) renderActiveLicence(activeLicence);
 }
 
 if (dropzone && fileInput) {

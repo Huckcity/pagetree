@@ -192,6 +192,10 @@ const esc = (s) =>
 
 export function keyEmail(keys, origin) {
   const many = keys.length > 1;
+  // Hosted Batch is used through the API; every other key opens folder repair.
+  const k0 = keys.find((k) => k.payload.k !== 'api');
+  const link = k0 ? `${origin}/repair/#key=${encodeURIComponent(k0.key)}` : `${origin}/#key=${encodeURIComponent(keys[0].key)}`;
+  const use = k0 ? 'Repair a folder of PDFs in your browser with this key' : 'Open Pagetree with this key';
   const lines = keys.flatMap((k) => [
     `${KIND_NAME[k.payload.k] || 'Pagetree'}:`,
     k.key,
@@ -202,7 +206,7 @@ export function keyEmail(keys, origin) {
     many ? 'Here are your Pagetree licence keys.' : 'Thank you for buying Pagetree. Here is your licence key.',
     '',
     ...lines,
-    `To verify this key in your browser, open ${origin}/#key=${keys[0].key}`,
+    `${use}: ${link}`,
     'Keep this email as your offline licence record for workstations and build runners.',
     '',
     `Need another copy later? Visit ${origin}/lost`,
@@ -217,7 +221,7 @@ ${keys
       `<p><b>${esc(KIND_NAME[k.payload.k] || 'Pagetree')}</b></p><pre style="white-space:pre-wrap;word-break:break-all;background:#141b24;color:#eef2f5;padding:14px 16px;font-size:13px;border-left:4px solid #0d5c50">${esc(k.key)}</pre>`,
   )
   .join('')}
-<p><a href="${origin}/#key=${encodeURIComponent(keys[0].key)}" style="color:#0d5c50">Open Pagetree with this key</a>. Signatures are verified locally with zero phone-home requests.</p>
+<p><a href="${link}" style="color:#0d5c50">${use}</a>. Your files stay on your computer.</p>
 <p>Need another copy later? Visit <a href="${origin}/lost" style="color:#0d5c50">${esc(origin)}/lost</a>.</p>
 </div>`;
 

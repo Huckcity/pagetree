@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Make a PDF accessible: free repair in your browser | Pagetree</title>
-<meta name="description" content="Repair a PDF for screen readers in your browser: tags, title, language, picture descriptions, decorative pictures, form labels and heading levels. Free, and the file stays on your computer.">
+<title>Make PDFs accessible in your browser, one file or a folder | Pagetree</title>
+<meta name="description" content="Repair a PDF for screen readers in your browser: tags, title, language, picture descriptions, decorative pictures, form labels and heading levels. One file is free, whole folders need Pro, and files stay on your computer.">
 <link rel="canonical" href="https://pagetree.dev/repair/">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/style.css">
@@ -41,13 +41,15 @@
 <main id="main">
 <section class="hero">
   <h1>Make a PDF accessible</h1>
-  <p class="lede">Choose a PDF. Pagetree adds what a screen reader needs, asks you about the parts only a person can judge, and saves a repaired copy. Your original is not changed, and the file never leaves your computer.</p>
+  <p class="lede">Choose a PDF, or a whole folder of them. Pagetree adds what a screen reader needs, asks you about the parts only a person can judge, and saves a repaired copy. Your originals are not changed, and files never leave your computer.</p>
   <div class="repair-bench">
     <div class="dropzone" id="repair-drop">
-      <h2>Drop a PDF here</h2>
-      <p>One file at a time. Free, with no account.</p>
+      <h2>Drop a PDF or a folder here</h2>
+      <p>One file at a time is free, with no account. Folders of up to three files are free too.</p>
       <label class="btn primary" for="repair-file">Choose a PDF</label>
-      <input type="file" id="repair-file" class="visually-hidden" accept="application/pdf,.pdf">
+      <input type="file" id="repair-file" class="visually-hidden" accept="application/pdf,.pdf" multiple>
+      <label class="btn secondary" for="repair-folder">Choose a folder</label>
+      <input type="file" id="repair-folder" class="visually-hidden" webkitdirectory multiple>
       <button type="button" class="btn secondary" id="repair-sample">Try a sample</button>
     </div>
     <div class="live-status" id="repair-status" role="status" aria-live="polite"></div>
@@ -64,11 +66,20 @@
   </div>
 </section>
 
+<section id="folders">
+  <h2>A whole folder</h2>
+  <div class="grid-3">
+    <div class="panel"><h3>See where you stand</h3><p>Pagetree repairs every PDF in the folder and lists what each one still needs, such as three picture descriptions, a title or a scan that needs text recognition.</p></div>
+    <div class="panel"><h3>Answer what is left</h3><p>Open a file from the list, add the descriptions and labels, and save it. Then go straight to the next file that needs you.</p></div>
+    <div class="panel"><h3>Save it all together</h3><p>You get a ZIP with the same names and folders as yours, and a spreadsheet of what was done and what is left. Three files are free. <a href="/buy/pro?ref=repair">Pagetree Pro</a> saves folders of any size for £249, paid once.</p></div>
+  </div>
+</section>
+
 <section>
   <h2>How far to trust it</h2>
   <p>We ran it on 216 PDFs from US city websites on 29 December 2026, filling each blank with test text. It left 28 alone: 13 signed, 9 scans and 6 locked. Of the 188 it repaired, 111 then passed veraPDF 1.30.4’s PDF/UA-1 check. veraPDF could read 187 of the originals, and none of those passed. The other 77 kept faults, mostly in tables and tags made by the software that wrote them, or in fonts we have no match for. Pagetree lists those for you.</p>
   <p>Those are the rules a machine can check. A machine cannot tell whether a description is right or a page reads in the right order. When Pagetree writes new tags, they matched the publisher’s own about 41% of the time on 376 real documents, so read through the headings and tables before you publish.</p>
-  <p>Have a whole website to sort through? <a href="/ada-title-ii-pdf-audit/">See the website PDF audit</a>. For folders of files, the free <a href="/docs/">command-line tool</a> uses the same engine.</p>
+  <p>Have a whole website to sort through? <a href="/ada-title-ii-pdf-audit/">See the website PDF audit</a>. If you prefer a terminal, the <a href="/docs/">command-line tool</a> uses the same engine.</p>
 </section>
 </main>
 

@@ -64,3 +64,43 @@ export async function verify(rawKey) {
   }
   return { valid: true, payload, key };
 }
+
+export const STORAGE_KEY = 'pagetree-licence';
+
+/** Check a key against the list of refunded keys. Offline, a key that verifies is accepted. */
+async function revoked(payload) {
+  try {
+    const res = await fetch('/api/licence/revoked');
+    if (!res.ok) return false;
+    const { revoked: ids } = await res.json();
+    return Array.isArray(ids) && ids.includes(payload.id);
+  } catch {
+    return false;
+  }
+}
+
+/** Verify a pasted key and keep it in this browser. */
+export async function activate(rawKey) {
+  const res = await verify(rawKey);
+  if (!res.valid) return res;
+  if (await revoked(res.payload)) {
+    return { valid: false, reason: 'This licence was refunded or has ended, so its key no longer works.' };
+  }
+  localStorage.setItem(STORAGE_KEY, res.key);
+  return res;
+}
+
+/** The licence this browser holds, taking a key from a `#key=` link first. */
+export async function restore() {
+  const linked = new URLSearchParams(location.hash.slice(1)).get('key');
+  if (linked && (await activate(linked)).valid) history.replaceState(null, '', location.pathname);
+  const saved = localStorage.getItem(STORAGE_KEY);
+  if (!saved) return null;
+  const res = await verify(saved);
+  if (!res.valid) return null;
+  if (await revoked(res.payload)) {
+    localStorage.removeItem(STORAGE_KEY);
+    return null;
+  }
+  return res.payload;
+}
