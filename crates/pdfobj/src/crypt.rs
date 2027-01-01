@@ -173,7 +173,8 @@ fn hash_r6(password: &[u8], salt: &[u8], udata: &[u8]) -> [u8; 32] {
 }
 
 impl Decryptor {
-    /// Build a decryptor with the empty user password (or empty owner password).
+    /// Build a decryptor from the user or owner password. `None` means the password is wrong or the
+    /// handler is not supported.
     pub fn new(enc: &Dict, id0: &[u8], password: &[u8]) -> Option<Decryptor> {
         if enc.name("Filter").is_some_and(|f| f != b"Standard") {
             return None;
@@ -198,38 +199,27 @@ impl Decryptor {
                 None if identity_only => Vec::new(),
                 None => return None,
             }
-        } else if !password.is_empty() {
-            let len = if v == 1 {
-                5
-            } else {
-                (enc.get("Length").and_then(|o| o.as_i64()).unwrap_or(40) / 8).clamp(5, 16) as usize
-            };
-            let k = Self::key_r4(password, &o, p, id0, r, len, encrypt_metadata);
-            if Self::check_user(&k, &u, id0, r) {
-                k
-            } else {
-                let user_pw = Self::user_pw_from_owner(password, &o, r, len);
-                Self::key_r4(&user_pw, &o, p, id0, r, len, encrypt_metadata)
-            }
         } else {
             let len = if v == 1 {
                 5
             } else {
                 (enc.get("Length").and_then(|o| o.as_i64()).unwrap_or(40) / 8).clamp(5, 16) as usize
             };
-            let user_key = Self::key_r4(b"", &o, p, id0, r, len, encrypt_metadata);
+            let user_key = Self::key_r4(password, &o, p, id0, r, len, encrypt_metadata);
+            let owner_key = || {
+                let user_pw = Self::user_pw_from_owner(password, &o, r, len);
+                Self::key_r4(&user_pw, &o, p, id0, r, len, encrypt_metadata)
+            };
             if Self::check_user(&user_key, &u, id0, r) {
                 user_key
+            } else if let Some(k) = Some(owner_key()).filter(|k| Self::check_user(k, &u, id0, r)) {
+                k
+            } else if u.len() < 16 || identity_only {
+                // Nothing to test the password against, or nothing it protects.
+                user_key
             } else {
-                // Try the empty owner password: recover the user password from O.
-                let user_pw = Self::user_pw_from_owner(b"", &o, r, len);
-                let k = Self::key_r4(&user_pw, &o, p, id0, r, len, encrypt_metadata);
-                if Self::check_user(&k, &u, id0, r) {
-                    k
-                } else {
-                    // Fall back to the computed key; many broken files still decrypt.
-                    user_key
-                }
+                // Going on with a wrong key would read scrambled text as if it were the file's own.
+                return None;
             }
         };
         Some(Decryptor {
@@ -284,6 +274,7 @@ impl Decryptor {
 
     fn user_pw_from_owner(owner_pw: &[u8], o: &[u8], r: i64, len: usize) -> Vec<u8> {
         let mut padded = owner_pw.to_vec();
+        padded.truncate(32);
         padded.extend_from_slice(&PAD[..32 - padded.len()]);
         let mut k = Md5::digest(&padded).to_vec();
         if r >= 3 {
