@@ -82,7 +82,7 @@ drop.addEventListener('drop', (e) => {
 sample.addEventListener('click', async () => {
   sample.disabled = true;
   try {
-    const res = await fetch('/samples/demo.pdf');
+    const res = await fetch('/samples/tree-permit.pdf');
     if (!res.ok) throw new Error();
     await take(listed([new File([await res.arrayBuffer()], 'sample.pdf', { type: 'application/pdf' })]));
   } catch {

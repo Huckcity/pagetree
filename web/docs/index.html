@@ -27,22 +27,43 @@
     <span class="brand-tag">ISO 14289</span>
   </a>
   <nav class="primary" aria-label="Primary">
-    <a href="/#checker">Checker</a>
+    <a href="/#checker">Check a PDF</a>
     <a href="/repair/">Repair</a>
-    <a href="/#evidence">Evidence</a>
-    <a href="/docs/" aria-current="page">Docs</a>
-    <a href="/reproduce/">Reproduce</a>
-    <a href="/migrate/">Migrate</a>
-    <a href="/ada-title-ii-pdf-audit/">City audits</a>
+    <a href="/ada-title-ii-pdf-audit/">Website audits</a>
     <a href="/#pricing">Pricing</a>
+    <a href="/reproduce/">How we test</a>
+    <a href="/docs/" aria-current="page">Developers</a>
   </nav>
 </header>
 
 <main id="main">
 <section class="hero">
   <div class="eyebrow">Reference Manual</div>
-  <h1>Command-line, GitHub Actions, and HTTP batch reference.</h1>
+  <h1>Pagetree for developers</h1>
   <p class="lede">Pagetree ships as a single native binary for Linux, macOS, and Windows with no external runtime dependencies. Every command accepts PDF/UA-1 by default and PDF/UA-2 via <code>--ua2</code> or <code>--profile ua2</code>.</p>
+</section>
+
+<section id="start">
+  <h2>Check and repair from a terminal</h2>
+  <p class="sub">The browser, the command line and the hosted service are built from the same engine. Download a binary from <a href="https://github.com/Huckcity/pagetree/releases">GitHub releases</a>, or build it from the source, which is open under AGPL-3.0.</p>
+  <div class="grid-2">
+    <pre class="code" tabindex="0"><span class="c"># Check one file against PDF/UA-1 or PDF/UA-2</span>
+pagetree check report.pdf
+pagetree check report.pdf --ua2 --json
+
+<span class="c"># Write SARIF 2.1.0 for GitHub Code Scanning</span>
+pagetree batch-check ./public-pdfs --sarif &gt; results.sarif
+
+<span class="c"># Write new tags for one file, or a folder on 8 cores</span>
+pagetree fix input.pdf -o output.pdf --rebuild
+pagetree batch ./inbox -o ./repaired --rebuild --jobs 8</pre>
+    <div class="panel">
+      <h3>What the engine repairs</h3>
+      <p>XMP <code>pdfuaid</code> metadata, catalog <code>/MarkInfo</code> and <code>/Lang</code> entries, font Unicode mappings (including CJK CIDFonts), tags for annotations and AcroForm widgets with tooltips taken from nearby labels, and the document’s heading hierarchy.</p>
+      <p>Tags already in a file are kept unless you pass <code>--rebuild</code>. New tags matched the publisher’s own 40.8% of the time on 376 real documents, so have a person review the result. <a href="/reproduce/">All measurements</a>.</p>
+      <p>Using Pagetree inside closed-source work needs a commercial licence. <a href="/#pricing">See the prices</a>.</p>
+    </div>
+  </div>
 </section>
 
 <section id="cli-ref">
@@ -161,14 +182,16 @@ curl -sS -X POST "https://api.pagetree.dev/v1/fix?profile=ua1&amp;rebuild=true" 
 <footer class="site-foot">
   <div>Pagetree · ALGD LTD (Company No. NI744090), 121 Glencam Road, Omagh, Tyrone, BT79 7HB, United Kingdom</div>
   <nav aria-label="Footer">
-    <a href="/">Checker</a>
+    <a href="/">Check a PDF</a>
     <a href="/repair/">Repair a PDF</a>
-    <a href="/reproduce/">Reproduce</a>
-    <a href="/migrate/">Migrate</a>
-    <a href="/ada-title-ii-pdf-audit/">City audits</a>
+    <a href="/ada-title-ii-pdf-audit/">Website audits</a>
+    <a href="/reproduce/">How we test</a>
+    <a href="/docs/" aria-current="page">Developers</a>
+    <a href="/migrate/">Compare</a>
     <a href="/terms/">Terms</a>
     <a href="/privacy/">Privacy</a>
     <a href="/refunds/">Refunds</a>
+    <a href="/lost">Lost key</a>
     <a href="mailto:support@pagetree.dev">support@pagetree.dev</a>
   </nav>
 </footer>

@@ -217,6 +217,9 @@ section.hero { border-top: 0; padding: 38px 0 44px; }
   font-size: 11px;
   color: var(--ink-muted);
 }
+.tag-rail h2.tag-rail-head { font: 700 12.5px/1.3 var(--mono); }
+.rail-node.state-pass .node-meta::before { content: "✓ "; color: var(--accent); }
+.rail-node.state-fail .node-meta::before { content: "✕ "; color: var(--danger); }
 .rail-node.state-pass { border-left-color: var(--accent); }
 .rail-node.state-fail { border-left-color: var(--danger); background: var(--danger-tint); }
 .rail-footer {
@@ -274,16 +277,15 @@ section.hero { border-top: 0; padding: 38px 0 44px; }
 .dropzone {
   border: 2px dashed var(--border);
   background: var(--paper);
-  padding: 26px 18px;
+  padding: 34px 18px;
   text-align: center;
-  cursor: pointer;
   transition: border-color 0.12s, background-color 0.12s;
 }
 .dropzone:hover, .dropzone.over {
   border-color: var(--accent);
   background: var(--accent-tint);
 }
-.dropzone h3 { font-size: 20px; margin-bottom: 6px; }
+.dropzone h2 { font-size: 26px; margin-bottom: 6px; }
 .dropzone p { font-size: 14.5px; color: var(--ink-muted); margin-bottom: 12px; }
 
 .sample-bar {
@@ -689,13 +691,44 @@ li[data-state="blocked"] .folder-state, li[data-state="failed"] .folder-state { 
   .folder-name { grid-column: 1 / -1; }
 }
 
+/* Home */
+.workbench .dropzone { padding: 58px 18px; }
+.workbench .dropzone .btn { margin: 3px 2px; }
+.checker-options { margin-top: 12px; }
+.checker-options summary, .report-detail summary { cursor: pointer; color: var(--accent); font-weight: 600; font-size: 14.5px; }
+.checker-options .profile-switch { margin-top: 10px; }
+.profile-opt { font-family: var(--sans); }
+h3.report-file { margin: 0; }
+.report-lead { margin: 14px 0; font-size: 17px; }
+.report-card .repair-left { margin-bottom: 0; }
+.report-detail { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--rule); }
+.compare { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 32px; margin-top: 24px; align-items: start; }
+.marked-page { margin: 0; }
+.marked-page-sheet { position: relative; padding-left: 64px; }
+.marked-page-sheet img { display: block; width: 100%; height: auto; border: 1.5px solid var(--ink); background: var(--surface); }
+.marked-page-sheet ol { list-style: none; margin: 0; padding: 0; }
+.marked-page-sheet li { position: absolute; left: 0; width: 64px; padding: 3px 6px; background: var(--accent); color: var(--surface); font: 600 12px/1.3 var(--mono); }
+.marked-page-sheet li::after { content: ""; position: absolute; left: 100%; top: 50%; width: 8%; min-width: 14px; border-top: 1.5px solid var(--accent); }
+.m-h1 { top: 5.5%; } .m-list { top: 21%; } .m-table { top: 35.5%; } .m-figure { top: 61%; } .m-form { top: 83.5%; }
+.marked-page figcaption { margin: 10px 0 0 64px; font-size: 14px; color: var(--ink-muted); }
+.compare-table { background: var(--surface); border: 1.5px solid var(--ink); font-size: 15.5px; }
+table.compare-table tbody th { font: 600 15px/1.45 var(--sans); text-transform: none; letter-spacing: 0; background: none; border-bottom: 1px solid var(--rule); }
+table.compare-table tbody tr:last-child th { border-bottom: 0; }
+.compare-table td:nth-child(2) { color: var(--danger); }
+.by-you { display: inline-block; font: 600 12px/1.3 var(--mono); color: var(--warn); background: var(--warn-tint); border: 1px solid currentColor; padding: 2px 6px; }
+.way { display: flex; flex-direction: column; }
+.way-go { margin-top: auto; padding-top: 6px; }
+.evidence-note { margin-top: 24px; }
+
 /* Responsive */
 @media (max-width: 920px) {
   .workbench { grid-template-columns: minmax(0, 1fr); }
-  .tag-rail { border-right: 0; border-bottom: 1.5px solid var(--ink); }
+  .tag-rail { order: 2; border-right: 0; border-top: 1.5px solid var(--ink); }
+  .workbench .dropzone { padding: 34px 14px; }
   .rail-tree { display: flex; flex-wrap: wrap; gap: 6px; }
   .rail-node, .rail-node.depth-2 { margin-left: 0; border-left: 2px solid var(--border); padding: 4px 8px; }
   .rail-node::before { display: none; }
+  .compare { grid-template-columns: minmax(0, 1fr); }
   .proof-strip, .grid-3, .pricing-grid { grid-template-columns: minmax(0, 1fr); }
   .grid-2, .pricing-grid-secondary { grid-template-columns: minmax(0, 1fr); }
   .report-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }

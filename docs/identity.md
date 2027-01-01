@@ -67,8 +67,9 @@ Every foreground and background pair is checked directly from CSS custom propert
 
 ## Signature details
 
-1. **Structural tag-tree margin rail**: Beside the browser checker sits a ruled vertical margin column displaying the PDF logical tree hierarchy (`Document` -> `Sect` -> `H1` / `P` / `Table` / `Figure` / `Artifact`) with monospaced node markers that update when a file is inspected.
-2. **Ruled conformance stamp**: Every inspection result opens with a double-ruled proof stamp stating the verdict (`PASS` or `FAIL`), the standard (`ISO 14289-1` or `ISO 14289-2`), and a textual symbol (`✓` or `✕`) so conformance status is clear without relying on colour.
+1. **Structural tag-tree margin rail**: Beside the browser checker sits a ruled vertical margin column listing what the check covers in everyday words (tags, title and language, headings, lists and tables, pictures, links and form fields, letters and fonts). After a check each entry says what was found, with a ✓ or ✕.
+   The same rail marks the sample page under "What repair changes" with its real tags (`H1`, `L`, `Table`, `Figure`, `Form`).
+2. **Ruled conformance stamp**: Every inspection result opens with a double-ruled proof stamp stating the verdict in plain words ("3 things to fix", "Machine checks pass") and a textual symbol (`✓`, `✕` or `…`) so conformance status is clear without relying on colour.
 
 ## Voice rules
 
@@ -76,9 +77,9 @@ Pagetree writes plain, complete sentences that name what the tool checks, what i
 
 | Surface | Write this | Avoid this |
 |---|---|---|
-| Hero heading | Check and repair PDF/UA-1 and PDF/UA-2 accessibility locally. | Accessibility compliance that works, *checked in seconds*. |
-| Checker empty state | Drop a PDF here or choose a file to inspect it against ISO 14289-1 or ISO 14289-2 in this browser tab. | Ready to supercharge your PDF accessibility? |
-| Invalid file error | Pagetree could not parse this file as a PDF. Choose a valid PDF document and try again. | Oops! Something went wrong reading your file. |
+| Hero heading | Check a PDF for accessibility, then repair it | Accessibility compliance that works, *checked in seconds*. |
+| Checker empty state | Drop a PDF here | Ready to supercharge your PDF accessibility? |
+| Invalid file error | Pagetree could not read this file as a PDF. Open it in a PDF reader to see if it is damaged, then save a new copy and choose that one. | Oops! Something went wrong reading your file. |
 | Semantic accuracy note | Semantic remediation is assisted. Human review of headings, tables, and complex reading order remains necessary. | Near-perfect AI tagging with zero manual effort. |
 | Legal scope note | Pagetree reports ISO 14289-1 and ISO 14289-2 conformance findings. It does not provide legal advice or certify statutory compliance. | Full ADA and EAA legal compliance guaranteed. |
 | Claim page heading | Your Pagetree licence key is ready. | Unlock Pro magic now! |
@@ -86,8 +87,9 @@ Pagetree writes plain, complete sentences that name what the tool checks, what i
 
 ## Invariants for future edits
 
+- The home page is for the person who publishes documents. Rule names, clauses, JSON and SARIF sit under "Technical detail"; commands and benchmarks live on `/docs/` and `/reproduce/`.
 - Keep every benchmark figure tied to the published `bench/scoreboard` output (`veraPDF 1.30.4`).
-- State both the 376/376 (100.0%) rebuilt UA-1 pass rate and the measured semantic role accuracy (40.8% across 376 real documents, 43.3% on 152 strict UA-1 documents, 90.1% on 19 conformance fixtures) openly on the page.
+- Keep the tag accuracy (40.8% on 376 real documents, "about 41%" on the home page) beside any pass rate. `/reproduce/` carries every figure.
 - Never load external web fonts, analytics scripts, or third-party tracking assets.
 - Render all untrusted PDF filenames, validation messages, and licence text via DOM text nodes so cross-site scripting cannot occur.
 - Maintain responsive layout with zero horizontal overflow at 1280 px and 380 px.

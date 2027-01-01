@@ -1,18 +1,16 @@
 // Pagetree browser checker: validates PDF/UA-1 and PDF/UA-2 locally via WebAssembly.
 import { activate, restore, STORAGE_KEY, TIER_NAMES } from './licence.js';
-import { repairFile } from './repair.js';
+import { BLOCKED, failing, plural, repairFile, RULES } from './repair.js';
 
 const $ = (sel) => document.querySelector(sel);
 
 const dropzone = $('#dropzone');
 const fileInput = $('#pdf-file');
-const sampleFailBtn = $('#sample-fail');
-const samplePassBtn = $('#sample-pass');
+const sampleBtn = $('#sample');
 const liveStatus = $('#live-status');
 const resultsEl = $('#results');
 const licPanel = $('#licence-panel');
 const openKeyBtn = $('#open-key-btn');
-const railBadge = $('#rail-badge');
 
 let nextJobId = 1;
 const pending = new Map();
@@ -60,6 +58,46 @@ async function runOnMainThread(buffer, ua2) {
   return { ok: true, report: JSON.parse(raw), elapsedMs, version: mod.version() };
 }
 
+/**
+ * Whether the file is one Pagetree can't repair: a scan, or locked or signed. Resolves to a key of
+ * BLOCKED or null. It has a worker of its own, so a repair already open on the page is left alone.
+ */
+function whyBlocked(buffer) {
+  return new Promise((resolve) => {
+    let probe;
+    const done = (status) => {
+      if (probe) probe.terminate();
+      resolve(BLOCKED[status] ? status : null);
+    };
+    try {
+      probe = new Worker('/repair-worker.js', { type: 'module' });
+      probe.onmessage = ({ data }) => done(data.ok && data.summary.status);
+      probe.onerror = () => done(null);
+      const data = buffer.slice(0);
+      probe.postMessage({ id: 1, kind: 'prepare', data, rebuild: false }, [data]);
+    } catch {
+      done(null);
+    }
+  });
+}
+
+/** Check a file and show the result, allowing a moment to learn whether it can be repaired. */
+async function checkAndShow(file, buffer) {
+  const res = await checkBuffer(buffer, selectedUa2());
+  if (!res.ok || res.report.error || res.report.passed) {
+    renderReport(file, res, null);
+    return;
+  }
+  const why = whyBlocked(buffer);
+  const early = await Promise.race([why, new Promise((r) => { setTimeout(r, 1500); })]);
+  const card = renderReport(file, res, early || null);
+  if (early === undefined) {
+    why.then((late) => {
+      if (late && card.isConnected) renderReport(file, res, late, card);
+    });
+  }
+}
+
 async function checkBuffer(buffer, ua2) {
   initWorker();
   if (worker && !workerFailed) {
@@ -88,10 +126,6 @@ function formatSize(bytes) {
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
-function isoCodeFor(profileName) {
-  return profileName === 'PDF/UA-2' ? 'ISO 14289-2' : 'ISO 14289-1';
-}
-
 function clearEl(el) {
   while (el.firstChild) el.removeChild(el.firstChild);
 }
@@ -103,36 +137,39 @@ function makeEl(tag, className, text) {
   return el;
 }
 
+// Which part of the rail each rule belongs to. The first match wins; rules about the tags themselves are the rest.
+const PARTS = [
+  ['title', /title|lang/],
+  ['headings', /heading/],
+  ['tables', /table|list|li-content|toc/],
+  ['pictures', /figure|formula|mediaclip/],
+  ['forms', /link|form|annot|widget|page-tabs|textfield|xfa/],
+  ['fonts', /font|pua/],
+  ['tags', /mark|suspects|struct|root|content|artifact|mcid|parenttree|empty-elem|note|xobject/],
+];
+const partOf = (rule) => (PARTS.find(([, match]) => match.test(rule)) || [null])[0];
+const isUntagged = (rules) => rules.some((r) => /^ua2?-structtree$/.test(r));
+
+const railNodes = [...document.querySelectorAll('.rail-node[data-part]')].map((node) => {
+  const meta = node.querySelector('.node-meta');
+  return { node, meta, rest: meta.textContent };
+});
+
+/** Show the last report on the rail. Without tags there is nothing to judge in the parts that need them. */
 function updateTagRail(report) {
-  const nodes = document.querySelectorAll('.rail-node[data-tag]');
-  nodes.forEach((n) => n.classList.remove('state-pass', 'state-fail'));
-  if (!report) {
-    if (railBadge) railBadge.textContent = 'IDLE';
-    return;
+  const rules = report && !report.error ? failing(report) : null;
+  const parts = new Set((rules || []).map(partOf));
+  const bare = rules && isUntagged(rules);
+  for (const { node, meta, rest } of railNodes) {
+    const part = node.dataset.part;
+    const unknown = bare && ['headings', 'tables', 'pictures'].includes(part);
+    node.classList.toggle('state-fail', Boolean(rules) && (parts.has(part) || unknown));
+    node.classList.toggle('state-pass', Boolean(rules) && !parts.has(part) && !unknown);
+    meta.textContent = !rules ? rest
+      : bare && part === 'tags' ? 'This file has none'
+        : parts.has(part) ? 'Something to fix'
+          : unknown ? 'None tagged' : 'No fault found';
   }
-  const findings = Array.isArray(report.findings) ? report.findings : [];
-  if (railBadge) {
-    railBadge.textContent = report.passed ? 'PASS' : `${report.errors} ERR`;
-  }
-  const flagged = new Set();
-  for (const f of findings) {
-    const rule = String(f.rule || '').toLowerCase();
-    const msg = String(f.message || '').toLowerCase();
-    if (rule.includes('heading') || msg.includes('heading')) flagged.add('H1');
-    if (rule.includes('table') || msg.includes('table')) flagged.add('Table');
-    if (rule.includes('fig') || rule.includes('alt') || msg.includes('figure')) flagged.add('Figure');
-    if (rule.includes('art') || msg.includes('artifact')) flagged.add('Artifact');
-    if (rule.includes('list') || msg.includes('paragraph') || msg.includes('text')) flagged.add('P');
-    if (rule.includes('pdfuaid') || rule.includes('mark') || rule.includes('root') || rule.includes('version') || rule.includes('lang') || rule.includes('title')) {
-      flagged.add('Document');
-    }
-  }
-  if (!report.passed && flagged.size === 0) flagged.add('Document');
-  nodes.forEach((n) => {
-    const tag = n.dataset.tag;
-    if (flagged.has(tag)) n.classList.add('state-fail');
-    else n.classList.add('state-pass');
-  });
 }
 
 function buildSarif(fileName, report, version) {
@@ -180,113 +217,129 @@ function triggerDownload(filename, content, mime) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function renderReport(file, res) {
+// A file can carry its title in two places. People see one fault.
+const SAME = { 'ua-title': 'ua-dc-title', 'ua2-title': 'ua-dc-title' };
+const plainRule = (rule) => SAME[rule] || rule.replace(/^ua2-/, 'ua-');
+const isStatement = (rule) => /^ua2?-pdfuaid/.test(rule);
+
+// Faults that follow from another one: fixing the first fixes these, so the list leaves them out.
+const FOLLOWS = {
+  'ua-structtree': ['ua-marked', 'ua-content-tagged', 'ua-widget-form', 'ua-annot-structparent', 'ua-annot-structure', 'ua-link-structure', 'ua-structparents'],
+  'ua-dc-title': ['ua-displaydoctitle'],
+};
+
+/** One line per kind of fault, in plain English, with the pages it is on. */
+function faultList(errors) {
+  const kinds = new Map();
+  for (const f of errors) {
+    const key = plainRule(f.rule);
+    if (!kinds.has(key)) kinds.set(key, []);
+    kinds.get(key).push(f);
+  }
+  for (const [first, rest] of Object.entries(FOLLOWS)) {
+    if (kinds.has(first)) rest.forEach((rule) => kinds.delete(rule));
+  }
+  const ul = makeEl('ul', 'repair-left');
+  for (const [key, found] of kinds) {
+    const li = makeEl('li', '', (RULES[key] && RULES[key][1]) || `${found[0].message}.`);
+    const pages = [...new Set(found.map((f) => f.page).filter((p) => typeof p === 'number'))].sort((x, y) => x - y);
+    if (pages.length) {
+      const some = pages.slice(0, 8).join(', ');
+      li.append(' ', makeEl('span', 'note', `${pages.length === 1 ? 'Page' : 'Pages'} ${some}${pages.length > 8 ? ' and more' : ''}.`));
+    }
+    ul.appendChild(li);
+  }
+  return { ul, count: kinds.size };
+}
+
+function faultTable(findings) {
+  const tableWrap = makeEl('div', 'table-wrap');
+  tableWrap.tabIndex = 0;
+  tableWrap.setAttribute('role', 'region');
+  tableWrap.setAttribute('aria-label', 'Every finding');
+  const table = makeEl('table', 'data');
+  const thead = document.createElement('thead');
+  const hr = document.createElement('tr');
+  for (const col of ['Rule', 'Severity', 'Clause', 'Page', 'Message']) {
+    const th = makeEl('th', '', col);
+    th.scope = 'col';
+    hr.appendChild(th);
+  }
+  thead.appendChild(hr);
+  const tbody = document.createElement('tbody');
+  for (const f of findings) {
+    const tr = document.createElement('tr');
+    tr.appendChild(makeEl('td', 'mono', f.rule || ''));
+    const sev = makeEl('td');
+    const name = String(f.severity || 'Error');
+    sev.appendChild(makeEl('span', `sev-badge sev-${name.toLowerCase()}`, name));
+    tr.appendChild(sev);
+    tr.appendChild(makeEl('td', 'mono', f.clause || '—'));
+    tr.appendChild(makeEl('td', 'num', typeof f.page === 'number' ? String(f.page) : 'All'));
+    tr.appendChild(makeEl('td', '', f.message || ''));
+    tbody.appendChild(tr);
+  }
+  table.append(thead, tbody);
+  tableWrap.appendChild(table);
+  return tableWrap;
+}
+
+/** Show a result. `blocked` is why the file can't be repaired, and `old` a card this one replaces. */
+function renderReport(file, res, blocked, old = null) {
   const { name: fileName, size: fileSize } = file;
   const card = makeEl('article', 'report-card');
   const head = makeEl('div', 'report-head');
   const titleWrap = makeEl('div');
-  titleWrap.appendChild(makeEl('div', 'report-file', fileName));
+  titleWrap.appendChild(makeEl('h3', 'report-file', fileName));
+  const r = res.ok ? res.report : null;
+  const unread = !r || r.error;
+  const finish = (stampClass, verdict, meta) => {
+    titleWrap.appendChild(makeEl('div', 'report-meta', meta));
+    head.append(titleWrap, makeEl('div', `stamp ${stampClass}`, `${{ pass: '✓', fail: '✕', busy: '…' }[stampClass]} ${verdict}`));
+    card.prepend(head);
+    if (old) old.replaceWith(card);
+    else resultsEl.prepend(card);
+    // A card that arrives late belongs to an earlier file unless it is still the newest.
+    if (resultsEl.firstElementChild === card) updateTagRail(r);
+    liveStatus.textContent = `${fileName}: ${verdict}.`;
+    return card;
+  };
 
-  if (!res.ok) {
-    titleWrap.appendChild(makeEl('div', 'report-meta', `${formatSize(fileSize)} · checker error`));
-    head.appendChild(titleWrap);
-    head.appendChild(makeEl('div', 'stamp fail', '✕ ERROR · PARSE FAILED'));
-    card.appendChild(head);
-    card.appendChild(makeEl('p', 'note', res.error || 'Pagetree could not parse this file as a PDF. Choose a valid PDF document and try again.'));
-    resultsEl.prepend(card);
-    liveStatus.textContent = `Could not inspect ${fileName}: ${res.error || 'parse error'}.`;
-    updateTagRail(null);
-    return;
+  const why = String((r && r.error) || res.error || 'no reason was given');
+  if (unread && /^encrypted/.test(why)) {
+    card.appendChild(makeEl('p', 'report-lead', BLOCKED.password.join('. ')));
+    return finish('fail', 'Could not be checked', formatSize(fileSize));
   }
-
-  const r = res.report;
-  const iso = isoCodeFor(r.profile);
-  const stampText = r.passed ? `✓ PASS · ${iso}` : `✕ FAIL · ${iso}`;
-  titleWrap.appendChild(
-    makeEl('div', 'report-meta', `${formatSize(fileSize)} · ${r.profile} · ${res.elapsedMs} ms · Pagetree ${res.version || '0.1.1'}`),
-  );
-  head.appendChild(titleWrap);
-  head.appendChild(makeEl('div', `stamp ${r.passed ? 'pass' : 'fail'}`, stampText));
-  card.appendChild(head);
-
-  if (r.error) {
-    card.appendChild(makeEl('p', 'note', `Parser message: ${r.error}`));
+  if (unread) {
+    card.appendChild(makeEl('p', 'report-lead', 'Pagetree could not read this file as a PDF. Open it in a PDF reader to see if it is damaged, then save a new copy and choose that one.'));
+    card.appendChild(makeEl('p', 'mono-note', `${why}.`));
+    return finish('fail', 'Could not be checked', formatSize(fileSize));
   }
-
-  const stats = makeEl('div', 'report-stats');
-  const statPairs = [
-    ['Pages', String(r.pages ?? 0), false],
-    ['Errors', String(r.errors ?? 0), (r.errors || 0) > 0],
-    ['Warnings', String(r.warnings ?? 0), false],
-    ['Checks Run', String(r.checks_run ?? 0), false],
-  ];
-  for (const [label, value, isErr] of statPairs) {
-    const cell = makeEl('div', isErr ? 'stat-cell has-err' : 'stat-cell');
-    cell.appendChild(makeEl('span', '', label));
-    cell.appendChild(makeEl('strong', '', value));
-    stats.appendChild(cell);
-  }
-  card.appendChild(stats);
-
   const findings = Array.isArray(r.findings) ? r.findings : [];
-  if (findings.length === 0 && r.passed) {
-    const okNote = makeEl('div', 'callout accent');
-    okNote.appendChild(
-      makeEl('p', '', `Zero conformance findings under ${r.profile} (${iso}). All automated structural checks passed in this browser tab.`),
-    );
-    card.appendChild(okNote);
-  } else if (findings.length > 0) {
-    const tableWrap = makeEl('div', 'table-wrap');
-    const table = makeEl('table', 'data');
-    const thead = document.createElement('thead');
-    const hr = document.createElement('tr');
-    for (const col of ['Rule', 'Severity', 'Clause', 'Page', 'Message', 'Auto-fix']) {
-      hr.appendChild(makeEl('th', '', col));
-    }
-    thead.appendChild(hr);
-    table.appendChild(thead);
+  const errors = findings.filter((f) => f.severity === 'Error');
+  const faults = errors.filter((f) => !isStatement(f.rule));
+  const { ul, count } = faultList(faults);
+  const ua1 = r.profile === 'PDF/UA-1';
 
-    const tbody = document.createElement('tbody');
-    for (const f of findings) {
-      const tr = document.createElement('tr');
-      tr.appendChild(makeEl('td', 'mono', f.rule || ''));
-
-      const sevTd = document.createElement('td');
-      const sevRaw = String(f.severity || 'Error');
-      const sevClass =
-        sevRaw === 'Warning' ? 'sev-warning' : sevRaw === 'Info' ? 'sev-info' : 'sev-error';
-      sevTd.appendChild(makeEl('span', `sev-badge ${sevClass}`, sevRaw));
-      tr.appendChild(sevTd);
-
-      tr.appendChild(makeEl('td', 'mono', f.clause || '—'));
-      tr.appendChild(makeEl('td', 'num', typeof f.page === 'number' ? String(f.page) : 'Doc'));
-      tr.appendChild(makeEl('td', '', f.message || ''));
-      tr.appendChild(makeEl('td', 'mono', f.fixable ? 'Yes' : 'Review'));
-      tbody.appendChild(tr);
-    }
-    table.appendChild(tbody);
-    tableWrap.appendChild(table);
-    card.appendChild(tableWrap);
+  if (blocked) {
+    card.appendChild(makeEl('p', 'report-lead', BLOCKED[blocked].join('. ')));
+    if (faults.length) card.appendChild(ul);
+  } else if (faults.length) {
+    card.appendChild(makeEl('p', 'report-lead', isUntagged(failing(r))
+      ? 'This file has no tags, so a screen reader has to guess at its headings, lists, tables and pictures.'
+      : 'These can stop someone using a screen reader from following the file.'));
+    card.appendChild(ul);
+  } else {
+    card.appendChild(makeEl('p', 'report-lead', errors.length
+      ? `The only thing missing is the statement that the file meets ${r.profile}. Add it once a person has checked the file.`
+      : 'Every check a machine can make passes on this file. A person still has to confirm that the headings, reading order and picture descriptions make sense.'));
   }
 
   const actions = makeEl('div', 'report-actions');
-  const baseName = fileName.replace(/\.pdf$/i, '') || 'document';
-  const jsonBtn = makeEl('button', 'btn secondary sm', 'Download JSON');
-  jsonBtn.type = 'button';
-  jsonBtn.addEventListener('click', () => {
-    triggerDownload(`${baseName}-pagetree.json`, JSON.stringify(r, null, 2), 'application/json');
-  });
-  const sarifBtn = makeEl('button', 'btn secondary sm', 'Download SARIF');
-  sarifBtn.type = 'button';
-  sarifBtn.addEventListener('click', () => {
-    triggerDownload(
-      `${baseName}-pagetree.sarif.json`,
-      buildSarif(fileName, r, res.version),
-      'application/sarif+json',
-    );
-  });
-  if (!r.passed && !r.error && r.profile === 'PDF/UA-1') {
-    const repairBtn = makeEl('button', 'btn primary sm', 'Repair this file');
+  if (blocked) {
+    // The reason is above, and there is nothing to press.
+  } else if (errors.length && ua1) {
+    const repairBtn = makeEl('button', 'btn primary', 'Repair this file');
     repairBtn.type = 'button';
     repairBtn.addEventListener('click', () => {
       const host = makeEl('div');
@@ -295,31 +348,50 @@ function renderReport(file, res) {
       host.scrollIntoView({ block: 'start' });
     });
     actions.appendChild(repairBtn);
+    actions.appendChild(makeEl('span', 'note', 'Free. Your original file is not changed.'));
+  } else if (errors.length) {
+    actions.appendChild(makeEl('span', 'note', 'Repair in the browser works to PDF/UA-1. The command-line tool can repair to PDF/UA-2.'));
   }
-  actions.appendChild(jsonBtn);
-  actions.appendChild(sarifBtn);
-  actions.appendChild(makeEl('span', 'note', 'Checked locally in WebAssembly. Zero bytes left this tab.'));
-  card.appendChild(actions);
+  if (actions.childNodes.length) card.appendChild(actions);
 
-  resultsEl.prepend(card);
-  updateTagRail(r);
-  liveStatus.textContent = `${fileName}: ${r.passed ? 'PASS' : 'FAIL'} under ${r.profile} (${r.errors} errors, ${r.warnings} warnings, ${r.pages} pages).`;
+  const detail = makeEl('details', 'report-detail');
+  detail.appendChild(makeEl('summary', '', 'Technical detail'));
+  detail.appendChild(makeEl('p', 'mono-note',
+    `${r.profile} · ${plural(r.errors, 'error')} · ${plural(r.warnings, 'warning')} · ${plural(r.checks_run, 'check')} · ${res.elapsedMs} ms · Pagetree ${res.version}`));
+  if (findings.length) detail.appendChild(faultTable(findings));
+  const baseName = fileName.replace(/\.pdf$/i, '') || 'document';
+  const saves = makeEl('div', 'report-actions');
+  const save = (label, name, content, mime) => {
+    const button = makeEl('button', 'btn secondary sm', label);
+    button.type = 'button';
+    button.addEventListener('click', () => triggerDownload(name, content(), mime));
+    saves.appendChild(button);
+  };
+  save('Download JSON', `${baseName}-pagetree.json`, () => JSON.stringify(r, null, 2), 'application/json');
+  save('Download SARIF', `${baseName}-pagetree.sarif.json`, () => buildSarif(fileName, r, res.version), 'application/sarif+json');
+  detail.appendChild(saves);
+  card.appendChild(detail);
+
+  const verdict = faults.length ? `${plural(count, 'thing')} to fix` : errors.length ? 'Statement missing' : 'Machine checks pass';
+  return finish(faults.length ? 'fail' : errors.length ? 'busy' : 'pass', verdict, `${plural(r.pages ?? 0, 'page')} · ${formatSize(fileSize)}`);
 }
 
 async function inspectFile(file) {
-  const ua2 = selectedUa2();
-  const profileLabel = ua2 ? 'PDF/UA-2' : 'PDF/UA-1';
-  liveStatus.textContent = `Checking ${file.name} against ${profileLabel}…`;
-  if (railBadge) railBadge.textContent = 'RUN';
-  const buf = await file.arrayBuffer();
-  const res = await checkBuffer(buf, ua2);
-  renderReport(file, res);
+  liveStatus.textContent = `Checking ${file.name}…`;
+  let buffer;
+  try {
+    buffer = await file.arrayBuffer();
+  } catch {
+    liveStatus.textContent = `${file.name} could not be read. Check that it has not been moved, then choose it again.`;
+    return;
+  }
+  await checkAndShow(file, buffer);
 }
 
 async function inspectFiles(fileList) {
   const files = [...fileList].filter((f) => /\.pdf$/i.test(f.name) || f.type === 'application/pdf');
   if (!files.length) {
-    liveStatus.textContent = 'Select a PDF file (.pdf) to inspect.';
+    liveStatus.textContent = 'That is not a PDF. Choose a file whose name ends in .pdf.';
     return;
   }
   for (const f of files) {
@@ -330,15 +402,13 @@ async function inspectFiles(fileList) {
 async function runSample(url, filename, btn) {
   btn.disabled = true;
   try {
-    liveStatus.textContent = `Loading sample ${filename}…`;
+    liveStatus.textContent = 'Loading the sample…';
     const resp = await fetch(url);
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const buf = await resp.arrayBuffer();
-    const ua2 = selectedUa2();
-    const res = await checkBuffer(buf, ua2);
-    renderReport(new File([buf], filename, { type: 'application/pdf' }), res);
+    await checkAndShow(new File([buf], filename, { type: 'application/pdf' }), buf);
   } catch {
-    liveStatus.textContent = `Could not load ${filename}. Reload the page and try again.`;
+    liveStatus.textContent = 'The sample could not be loaded. Check your connection and try again.';
   } finally {
     btn.disabled = false;
   }
@@ -409,16 +479,6 @@ async function restoreLicence() {
 }
 
 if (dropzone && fileInput) {
-  dropzone.addEventListener('click', (e) => {
-    if (e.target.closest('button, a, input, label')) return;
-    fileInput.click();
-  });
-  dropzone.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault();
-      fileInput.click();
-    }
-  });
   fileInput.addEventListener('change', () => {
     inspectFiles(fileInput.files);
     fileInput.value = '';
@@ -438,11 +498,8 @@ if (dropzone && fileInput) {
   });
 }
 
-if (sampleFailBtn) {
-  sampleFailBtn.addEventListener('click', () => runSample('/samples/demo.pdf', 'demo.pdf', sampleFailBtn));
-}
-if (samplePassBtn) {
-  samplePassBtn.addEventListener('click', () => runSample('/samples/demo-ua1.pdf', 'demo-ua1.pdf', samplePassBtn));
+if (sampleBtn) {
+  sampleBtn.addEventListener('click', () => runSample('/samples/tree-permit.pdf', 'tree-permit.pdf', sampleBtn));
 }
 if (openKeyBtn) {
   openKeyBtn.addEventListener('click', (e) => {

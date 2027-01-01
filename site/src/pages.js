@@ -26,10 +26,10 @@ const HEAD = (title) => `<!doctype html>
     <span class="brand-tag">ISO 14289</span>
   </a>
   <nav class="primary" aria-label="Primary">
-    <a href="/#checker">Checker</a>
+    <a href="/#checker">Check a PDF</a>
     <a href="/repair/">Repair</a>
-    <a href="/docs/">Docs</a>
     <a href="/#pricing">Pricing</a>
+    <a href="/docs/">Developers</a>
     <a href="/lost">Lost key</a>
   </nav>
 </header>

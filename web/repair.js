@@ -109,6 +109,16 @@ export const RULES = {
   'ua-font-tt-encoding': ['', 'A font is stored in a way some readers cannot follow.'],
   'ua-font-cidtogidmap': ['', 'A font does not say which shape belongs to which letter.'],
   'ua-font-cmap-embed': ['', 'A font relies on a character table that is not in the file.'],
+  'ua-version': ['', 'The file is not PDF 2.0, which PDF/UA-2 needs.'],
+  'ua-dest-structure': ['', 'Some bookmarks point at a page instead of a tagged part of it.'],
+  'ua-goto-structure': ['', 'Some links point at a page instead of a tagged part of it.'],
+  'ua-font-cidset': ['', 'A font’s own list of its characters is incomplete.'],
+  'ua-font-charset': ['', 'A font’s own list of its characters is incomplete.'],
+  'ua-font-cidsysteminfo': ['', 'A font and its character table do not match.'],
+  'ua-font-cmap-usecmap': ['', 'A font relies on a character table that is not in the file.'],
+  'ua-font-cmap-wmode': ['', 'A font gives two different directions for its text.'],
+  'ua-form-reused': ['', 'Tagged content is used in more than one place, so its tags cannot be right in both.'],
+  'ua-encrypt-permissions': ['', 'The security settings stop screen readers from reading the text.'],
   'ua-xfa': ['', 'This is an XFA form, which most screen readers cannot open.'],
 };
 export const LAST = new Set(['ua-pdfuaid']);
